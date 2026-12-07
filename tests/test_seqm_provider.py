@@ -1,0 +1,132 @@
+"""PySEQM provider: units, batching, phase continuity, and persistence."""
+
+import numpy as np
+import pytest
+import torch
+
+from aims_berry import backend as B
+from aims_berry.config import BOHR_PER_ANGSTROM
+from aims_berry.electronic.base import (
+    ElectronicProperties,
+    ElectronicStructureRequest,
+    WavefunctionState,
+)
+
+pytest.importorskip("seqm")
+from aims_berry.electronic.seqm import SeqmProvider  # noqa: E402
+
+pytestmark = pytest.mark.seqm
+
+ATOMS = ("C", "C", "H", "H", "H", "H")
+NUMBERS = (6, 6, 1, 1, 1, 1)
+# Deliberately not sorted by atomic number: the provider must reorder internally.
+UNSORTED = ("H", "C", "H", "H", "C", "H")
+PLANAR = np.array([
+    [-0.6695, 0.0, 0.0], [0.6695, 0.0, 0.0], [-1.2321, 0.9289, 0.0],
+    [-1.2321, -0.9289, 0.0], [1.2321, 0.9289, 0.0], [1.2321, -0.9289, 0.0],
+]) * BOHR_PER_ANGSTROM
+
+
+def _distorted(seed=1, scale=0.15):
+    return PLANAR + scale * np.random.default_rng(seed).normal(size=PLANAR.shape)
+
+
+def _request(geometry, *, atoms=ATOMS, gradients=True, previous=None, active=1):
+    numbers = [{"C": 6, "H": 1}[atom] for atom in atoms]
+    properties = {ElectronicProperties.ENERGIES, ElectronicProperties.NACS}
+    if gradients:
+        properties.add(ElectronicProperties.GRADIENTS)
+    return ElectronicStructureRequest(
+        atoms=atoms, atomic_numbers=numbers, geometry=geometry, states=(0, 1, 2),
+        properties=frozenset(properties), active_state=active, time=0.0, previous=previous,
+        gradient_states=(0, 1, 2) if gradients else None,
+        nac_pairs=((0, 1), (0, 2), (1, 2)),
+    )
+
+
+@pytest.fixture(scope="module")
+def provider():
+    return SeqmProvider(num_states=3, scf_eps=1e-12)
+
+
+def test_gradients_match_energy_differences_in_atomic_units(provider):
+    geometry = _distorted()
+    result = provider.evaluate(_request(geometry))
+    step = 1e-4 * BOHR_PER_ANGSTROM
+    displaced = []
+    for atom in range(6):
+        for axis in range(3):
+            for sign in (1.0, -1.0):
+                point = geometry.copy()
+                point[atom, axis] += sign * step
+                displaced.append(_request(point, gradients=False))
+    energies = torch.stack([value.energies for value in provider.evaluate_batch(displaced)])
+    energies = B.to_numpy(energies).reshape(6, 3, 2, 3)
+    finite = (energies[:, :, 0] - energies[:, :, 1]) / (2 * step)
+    analytic = B.to_numpy(result.gradients)
+    for state in range(3):
+        # Unit errors would be O(1) factors; the residual is O(h^2) truncation.
+        error = np.max(np.abs(analytic[state] - finite[..., state]))
+        assert error < 1e-4 * np.max(np.abs(analytic[state]))
+    nacs = B.to_numpy(result.nacs)
+    assert np.allclose(nacs, -nacs.transpose(1, 0, 2, 3).conj())
+    assert bool(result.nac_mask[0, 1]) and bool(result.nac_mask[1, 2])
+
+
+def test_batch_matches_single_and_atom_order_is_restored(provider):
+    geometries = [_distorted(seed) for seed in (2, 3, 4)]
+    batched = provider.evaluate_batch([_request(g) for g in geometries])
+    single = provider.evaluate(_request(geometries[1]))
+    assert torch.allclose(batched[1].energies, single.energies, atol=1e-12, rtol=0)
+    assert torch.allclose(batched[1].gradients, single.gradients, atol=1e-9, rtol=0)
+    assert torch.allclose(batched[1].nacs.abs(), single.nacs.abs(), atol=1e-8, rtol=0)
+
+    permutation = [2, 0, 3, 5, 1, 4]  # UNSORTED[i] == ATOMS[permutation[i]]
+    assert tuple(ATOMS[i] for i in permutation) == UNSORTED
+    shuffled = provider.evaluate(_request(geometries[1][permutation], atoms=UNSORTED))
+    assert torch.allclose(shuffled.energies, single.energies, atol=1e-10, rtol=0)
+    assert torch.allclose(
+        shuffled.gradients, single.gradients[:, permutation], atol=1e-8, rtol=0
+    )
+
+
+def test_root_phases_follow_the_previous_step(provider):
+    geometry = _distorted(seed=5)
+    first = provider.evaluate(_request(geometry))
+    moved = geometry + 2e-3
+    tracked = provider.evaluate(_request(moved, previous=first.wavefunction))
+    assert min(tracked.metadata["ci_root_diagonal_overlaps"]) > 0.99
+    # Phase-tracked couplings are continuous with the previous step.
+    for bra, ket in ((0, 1), (0, 2), (1, 2)):
+        before, after = first.nacs[bra, ket].real, tracked.nacs[bra, ket].real
+        assert float(torch.sum(before * after)) > 0
+    # A lookup by identifier (as after a restart) gives the same continuity data.
+    by_id = provider.evaluate(
+        _request(moved, previous=WavefunctionState(first.wavefunction.identifier))
+    )
+    assert torch.allclose(by_id.nacs, tracked.nacs, atol=1e-8, rtol=0)
+
+
+def test_checkpoint_round_trip_restores_referenced_wavefunctions(provider, tmp_path):
+    result = provider.evaluate(_request(_distorted(seed=6)))
+    identifier = result.wavefunction.identifier
+    provider.set_checkpoint_references(frozenset({identifier}))
+    metadata = provider.dump_state(tmp_path)
+    fresh = SeqmProvider(num_states=3, scf_eps=1e-12)
+    fresh.load_state(tmp_path, metadata)
+    assert set(fresh._states) == {identifier}
+    continued = fresh.evaluate(
+        _request(_distorted(seed=6) + 1e-3, previous=WavefunctionState(identifier))
+    )
+    assert continued.metadata["ci_root_diagonal_overlaps"] is not None
+
+
+def test_screened_pairs_are_masked(provider):
+    request = _request(_distorted(seed=7))
+    request = ElectronicStructureRequest(**{
+        **{field: getattr(request, field) for field in request.__dataclass_fields__},
+        "nac_gap_threshold": 1e-6,
+    })
+    result = provider.evaluate(request)
+    assert not bool(torch.any(result.nac_mask))
+    assert len(result.metadata["screened_nac_pairs"]) == 3

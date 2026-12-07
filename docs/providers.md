@@ -63,3 +63,36 @@ phase before Hamiltonian assembly, so arbitrary provider signs or worker schedul
 cannot change population transfer. These aligned NAC references are checkpointed
 with the corresponding centroid wavefunction histories. A gap-screened NAC remains
 unavailable and is not added to the phase history.
+
+## PySEQM (`provider seqm`): batched semiempirical CASCI and CVX
+
+`provider seqm` uses [PySEQM](https://github.com/lanl/PYSEQM) on the simulation
+`device`. It implements `evaluate_batch`, so all TBF (or centroid) requests of one
+step are a single batched PySEQM calculation. Select the excited-state method with
+`electronic_method casci` (or `cvx`) and configure it with provider options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `method` | `OM3` | semiempirical Hamiltonian |
+| `excited_method` | `electronic_method` | `casci` or `cvx` |
+| `active_mo_indices` | `homo:lumo` | CASCI active orbitals (PySEQM syntax) |
+| `mult_target` | `1` | CASCI target multiplicity; other roots are rejected |
+| `scf_eps` | `1e-10` | SCF convergence |
+| `scf_converger` | `0 0.2` | PySEQM converger; `0 ALPHA` is damped mixing, `4` the accelerated one |
+| `warm_start_density` | `false` | seed each SCF with the TBF's previous density |
+| `state_tracking` | `true` | per-TBF PySEQM state references (active-space matching) |
+| `ci_root_overlap_min` | `0` | minimum same-root overlap with the previous step |
+| `energy_gradient_consistency_tolerance` | `inf` | trapezoidal energy/gradient gate (Eh) |
+| `continuity_policy` | `error` | `error` refines the nuclear step; `record` only logs |
+
+`num_states` counts the ground state. PySEQM keeps cross-call state for a fixed
+batch; aims-berry instead stores each TBF's (and centroid's) detached PySEQM
+wavefunction, state reference, and optional density in its `WavefunctionState`, so
+batches may change composition freely and checkpoints restore continuity on any
+device. Root phases follow the previous step of the same TBF, exactly as for PySCF.
+
+The defaults favour continuous surfaces over SCF speed: for twisted ethylene the
+accelerated converger and density warm starts were both observed to settle on a
+higher, metastable RHF branch that later disappears, which appears as a
+simultaneous jump of all state energies and an energy/gradient continuity failure.
+See `examples/ethylene_seqm`.

@@ -320,6 +320,10 @@ def _provider_from_config(config: SimulationConfig) -> ElectronicStructureProvid
     if config.provider == "pyscf":
         from .electronic.pyscf import from_config
         return from_config(config)
+    if config.provider == "seqm":
+        from .electronic.seqm import from_config as seqm_from_config
+        B.set_device(config.device)
+        return seqm_from_config(config)
     if config.provider in {"berry", "berry_2d"}:
         from .models import BerryModel2DParallelTransport
         options = config.provider_option_dict()

@@ -47,6 +47,7 @@ testpaths = ["tests"]
 markers = [
   "pyscf: requires the optional PySCF dependency",
   "slow: computationally expensive integration test",
+  "seqm: requires the optional PySEQM dependency",
 ]
 
 [tool.ruff]

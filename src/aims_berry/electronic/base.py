@@ -238,6 +238,28 @@ class ElectronicStructureProvider(Protocol):
 class BaseProvider:
     capabilities = ProviderCapabilities()
 
+    def evaluate_batch(
+        self,
+        requests: list[ElectronicStructureRequest],
+        *,
+        return_exceptions: bool = False,
+    ) -> list[ElectronicStructureResult | ElectronicStructureError]:
+        """Evaluate several independent requests.
+
+        The default evaluates them one by one; batched backends (e.g. seqm) override
+        this to run all requests in one device call.  With ``return_exceptions`` a
+        failing request yields its :class:`ElectronicStructureError` in place.
+        """
+        outputs: list[ElectronicStructureResult | ElectronicStructureError] = []
+        for request in requests:
+            try:
+                outputs.append(self.evaluate(request))
+            except ElectronicStructureError as exc:
+                if not return_exceptions:
+                    raise
+                outputs.append(exc)
+        return outputs
+
     def dump_state(self, directory: Path) -> dict[str, Any]:
         return {}
 
