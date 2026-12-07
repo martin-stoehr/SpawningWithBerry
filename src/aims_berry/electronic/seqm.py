@@ -141,6 +141,10 @@ class SeqmProvider(BaseProvider):
             raise ElectronicStructureError("fomo_kT applies to CASCI only", retryable=False)
         # PySEQM does not combine FOMO with active-space tracking (the index-based
         # smearing window and a tracked active space can drift apart).
+        # Per-TBF PySEQM warm starts (the previous step's CVX reference and
+        # amplitudes, or CASCI Davidson guesses).  On by default for CVX, whose
+        # nonlinear reference optimization otherwise restarts from scratch.
+        self.warm_start = bool(self.options.get("warm_start", self.excited_method == "cvx"))
         self.state_tracking = bool(
             self.options.get("state_tracking", self.fomo_kT is None)
         )
@@ -263,10 +267,16 @@ class SeqmProvider(BaseProvider):
                     retryable=False,
                 )
             wants_gradients = ElectronicProperties.GRADIENTS in request.properties
-            key = (tuple(request.atomic_numbers.tolist()), wants_gradients, str(request.device))
+            # Members with and without warm-start data are separate calls: PySEQM takes
+            # one warm start for the whole batch, and borrowing another member's would
+            # make results depend on the batch composition.
+            warm = self.warm_start and self._warm_payload(request.previous) is not None
+            key = (
+                tuple(request.atomic_numbers.tolist()), wants_gradients, str(request.device), warm,
+            )
             groups.setdefault(key, []).append(index)
         outputs: list[Any] = [None] * len(requests)
-        for (numbers, _gradients, _device), members in groups.items():
+        for (numbers, _gradients, _device, _warm), members in groups.items():
             group = [requests[index] for index in members]
             for index, value in zip(members, self._evaluate_group(numbers, group)):
                 if isinstance(value, ElectronicStructureError) and not return_exceptions:
@@ -325,15 +335,18 @@ class SeqmProvider(BaseProvider):
 
         references = None
         if self.state_tracking:
+            # Always passed (False = untracked member): PySEQM keeps per-call options
+            # on the engine, so omitting it would reuse the previous call's references.
             references = [
                 p["state_reference"] if p is not None and p.get("state_reference") else False
                 for p in previous
             ]
-            if not any(references):
-                references = None
+            if self.excited_method == "cvx" and not all(references):
+                references = False  # CVX tracks all members or none (and this clears it)
+        warm_start = self._stack_warm_start(previous) if self.warm_start else None
         result, molecule = self._compute(
             Molecule, engine, parameters, coordinates, species, gradient_states, nac_pairs,
-            density_guess, references,
+            density_guess, references, warm_start,
         )
         not_converged = (
             torch.zeros(count, dtype=torch.bool, device=device)
@@ -344,7 +357,7 @@ class SeqmProvider(BaseProvider):
             # distant geometry is the usual cause of SCF failure.
             result, molecule = self._compute(
                 Molecule, engine, parameters, coordinates, species, gradient_states, nac_pairs,
-                None, references,
+                None, references, warm_start,
             )
             not_converged = (
                 torch.zeros(count, dtype=torch.bool, device=device)
@@ -391,6 +404,14 @@ class SeqmProvider(BaseProvider):
         )
         densities = exc.get("hf_dm", result.dm)
         multiplicities = exc.get("multiplicities")
+        new_warm = [None] * count
+        if self.warm_start:
+            from seqm.ElectronicStructure import WARM_START_KEYS
+            for member in range(count):
+                new_warm[member] = {
+                    key: (value[member].detach() if torch.is_tensor(value) else value)
+                    for key, value in exc.items() if key in WARM_START_KEYS
+                }
         new_references = [None] * count
         if self.state_tracking:
             built = build_reference(result.mo_coeff, exc, molecule)
@@ -417,15 +438,37 @@ class SeqmProvider(BaseProvider):
                     converged_host[member], state_overlaps,
                     {"call_seconds": call_seconds, "batch_size": count},
                     new_references[member],
+                    new_warm[member],
                     None if state_order_host is None else state_order_host[member],
                 ))
             except ElectronicStructureError as exc_member:
                 outputs.append(exc_member)
         return outputs
 
+    def _warm_payload(self, previous: WavefunctionState | None) -> dict[str, Any] | None:
+        payload = self._previous_payload(previous)
+        return None if payload is None else payload.get("warm_start")
+
+    @staticmethod
+    def _stack_warm_start(previous: list[dict[str, Any] | None]) -> dict[str, Any] | None:
+        """One PySEQM warm start for a batch whose members all carry their own."""
+        warm = [None if p is None else p.get("warm_start") for p in previous]
+        if not warm or any(w is None for w in warm):
+            return None
+        stacked: dict[str, Any] = {}
+        for key, value in warm[0].items():
+            if torch.is_tensor(value):
+                values = [w.get(key) for w in warm]
+                if any(v is None or v.shape != value.shape for v in values):
+                    return None
+                stacked[key] = torch.stack(values)
+            else:
+                stacked[key] = value
+        return stacked
+
     def _compute(
         self, Molecule, engine, parameters, coordinates, species, states, nac_pairs, guess,
-        references=None,
+        references=None, warm_start=None,
     ):
         constants = self._constants_on(coordinates.device)
         molecule = Molecule(
@@ -452,6 +495,7 @@ class SeqmProvider(BaseProvider):
                     {} if references is None
                     else {"update_excited_states": {"state_reference": references}}
                 ),
+                **({} if warm_start is None else {"warm_start": warm_start}),
             )
         return result, molecule
 
@@ -473,6 +517,7 @@ class SeqmProvider(BaseProvider):
         state_overlaps,
         timing: dict[str, Any],
         state_reference: dict[str, Any] | None = None,
+        warm: dict[str, Any] | None = None,
         state_order: list[int] | None = None,
     ) -> ElectronicStructureResult:
         nstate = len(request.states)
@@ -592,6 +637,8 @@ class SeqmProvider(BaseProvider):
         }
         if density is not None and self.warm_start_density:
             payload["density"] = density.detach()
+        if warm:
+            payload["warm_start"] = warm
         if state_reference is not None:
             payload["state_reference"] = state_reference
         self._states[identifier] = payload

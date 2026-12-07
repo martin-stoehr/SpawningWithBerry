@@ -186,3 +186,17 @@ Three points for the real implementation:
 - Invalid entries go to slot 0 with weight 0. This is the same trick `BlockLayout.unpack` uses.
 - Both functions are differentiable, as `packone`/`unpackone` are, so the SCF response and autograd
   paths are unaffected.
+
+## 6. Related interface finding: "per-call" excited-state options persist
+
+`Energy.forward` documents `update_excited_states`/`update_casci_info` as "options of this call". But it
+applies them with `update_options(self.excited, call_options)` (`basics.py:127-131`) and never restores
+them. A `state_reference` passed in one call is therefore still active in the next call.
+
+- **Observed:** with CVX, a batch of 36 molecules failed with ``state_reference has 1 entries for 36
+  molecules``. It was preceded by a single-molecule call that had passed a reference.
+- **Workaround in aims-berry:** always pass `state_reference` explicitly, with `False` per member where
+  no reference exists.
+- **Suggested fix:** restore the previous options after the call, as
+  `ElectronicStructure._call_options` already does for `states`/`nac_pairs`, or keep call options in the
+  call context instead of `self.excited`.

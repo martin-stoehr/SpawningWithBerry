@@ -167,3 +167,35 @@ def test_screened_pairs_are_masked(provider):
     result = provider.evaluate(request)
     assert not bool(torch.any(result.nac_mask))
     assert len(result.metadata["screened_nac_pairs"]) == 3
+
+
+@pytest.fixture(scope="module")
+def cvx():
+    return SeqmProvider(num_states=3, excited_method="cvx", scf_converger=[4, {}])
+
+
+def test_cvx_gradients_warm_starts_and_batches(cvx):
+    # CVX S1/S2 stay close in near-planar ethylene; at seed 1 they are almost degenerate
+    # (|d12| ~ 16 /A) and finite differences lose accuracy, so use a better-resolved geometry.
+    geometry = _distorted(seed=11, scale=0.05)
+    centre = cvx.evaluate(_request(geometry))
+    assert "warm_start" in centre.wavefunction.payload
+    step = 1e-4 * BOHR_PER_ANGSTROM
+    displaced = []
+    for atom in range(6):
+        for axis in range(3):
+            for sign in (1.0, -1.0):
+                point = geometry.copy()
+                point[atom, axis] += sign * step
+                displaced.append(_request(point, gradients=False, previous=centre.wavefunction))
+    results = cvx.evaluate_batch(displaced)  # warm-started batch after a 1-molecule call
+    energies = B.to_numpy(torch.stack([value.energies for value in results])).reshape(6, 3, 2, 3)
+    finite = (energies[:, :, 0] - energies[:, :, 1]) / (2 * step)
+    analytic = B.to_numpy(centre.gradients)
+    for state in range(3):
+        error = np.max(np.abs(analytic[state] - finite[..., state]))
+        assert error < 1e-4 * np.max(np.abs(analytic[state]))
+    single = cvx.evaluate(_request(displaced[5].geometry, gradients=False, previous=centre.wavefunction))
+    assert torch.allclose(single.energies, results[5].energies, atol=1e-9, rtol=0)
+    cold = cvx.evaluate(_request(displaced[5].geometry, gradients=False))  # no stale references
+    assert torch.allclose(cold.energies, results[5].energies, atol=1e-7, rtol=0)
