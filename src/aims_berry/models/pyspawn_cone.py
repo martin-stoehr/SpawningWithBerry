@@ -49,6 +49,7 @@ class PySpawnTestCone(BaseProvider):
 
     def evaluate(self, request: ElectronicStructureRequest) -> ElectronicStructureResult:
         self.capabilities.require(request.properties)
+        request = request.numpy()
         x, y = map(float, request.geometry.reshape(-1)[:2])
         radius = math.hypot(x, y)
         if radius <= 1.0e-14:

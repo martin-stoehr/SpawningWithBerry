@@ -8,6 +8,7 @@ import numpy as np
 from scipy.linalg import expm
 from scipy.integrate import solve_ivp
 
+from aims_berry.backend import to_numpy
 from aims_berry.core import MatrixSet
 from aims_berry.dynamics import adaptive_cayley_step, metric_norm
 
@@ -33,15 +34,18 @@ def matrices(time):
 
 
 def full_diagonal(coefficients, start, end, dt):
-    result = coefficients.copy()
+    result = to_numpy(coefficients).copy()
     for value in (start, end):
-        effective = np.linalg.solve(value.overlap, value.hamiltonian - 1j * value.sdot)
+        effective = np.linalg.solve(
+            to_numpy(value.overlap), to_numpy(value.hamiltonian - 1j * value.sdot)
+        )
         roots, vectors = np.linalg.eig(-0.5j * dt * effective)
         result = vectors @ (np.exp(roots) * np.linalg.solve(vectors, result))
     return result
 
 
 def aligned_error(reference, trial, overlap):
+    reference, trial, overlap = map(to_numpy, (reference, trial, overlap))
     phase = np.vdot(reference, overlap @ trial)
     difference = trial * np.exp(-1j * np.angle(phase)) - reference
     return float(np.sqrt(max(metric_norm(difference, overlap), 0.0)))
@@ -126,7 +130,7 @@ def main():
                 fixed_exact, fixed_cayley.amplitudes, np.eye(2)
             ),
             "cayley_population_error": abs(
-                abs(fixed_cayley.amplitudes[1]) ** 2 - abs(fixed_exact[1]) ** 2
+                abs(complex(fixed_cayley.amplitudes[1])) ** 2 - abs(fixed_exact[1]) ** 2
             ),
             "cayley_metric_norm_error": abs(
                 metric_norm(fixed_cayley.amplitudes, np.eye(2)) - 1.0

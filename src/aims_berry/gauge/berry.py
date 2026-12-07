@@ -3,63 +3,70 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 
-import numpy as np
-from scipy.linalg import polar
-from scipy.optimize import linear_sum_assignment
+import torch
+
+from .. import backend as B
 
 
 @dataclasses.dataclass
 class GaugeTransform:
-    permutation: np.ndarray
-    unitary: np.ndarray
-    aligned_overlap: np.ndarray
+    permutation: torch.Tensor
+    unitary: torch.Tensor
+    aligned_overlap: torch.Tensor
 
 
 class GaugeTracker:
     """Parallel-transport an adiabatic state manifold between geometries."""
 
-    def align(self, overlap: np.ndarray) -> GaugeTransform:
-        overlap = np.asarray(overlap, dtype=np.complex128)
+    def align(self, overlap: torch.Tensor) -> GaugeTransform:
+        overlap = B.cplx(overlap)
         if overlap.ndim != 2 or overlap.shape[0] != overlap.shape[1]:
             raise ValueError("state overlap must be square")
-        row, col = linear_sum_assignment(-np.abs(overlap))
-        permutation = col[np.argsort(row)]
+        permutation = B.maximum_assignment(torch.abs(overlap))
         reordered = overlap[:, permutation]
-        unitary, _positive = polar(reordered.conj().T)
+        unitary, _positive = B.polar(reordered.mH)
         aligned = reordered @ unitary
         return GaugeTransform(permutation=permutation, unitary=unitary, aligned_overlap=aligned)
 
 
-def transform_nacs(nacs: np.ndarray, unitary: np.ndarray) -> np.ndarray:
+def transform_nacs(nacs: torch.Tensor, unitary: torch.Tensor) -> torch.Tensor:
     """Apply an electronic unitary to both state indices of a NAC tensor."""
-    return np.einsum("ai,abxy,bj->ijxy", unitary.conj(), nacs, unitary, optimize=True)
+    nacs = B.cplx(nacs)
+    unitary = B.cplx(unitary, device=nacs.device)
+    return torch.einsum("ai,abxy,bj->ijxy", unitary.conj(), nacs, unitary)
 
 
-def wilson_loop(overlaps: list[np.ndarray], *, subspace: tuple[int, ...] | None = None) -> float:
+def wilson_loop(overlaps: list[torch.Tensor], *, subspace: tuple[int, ...] | None = None) -> float:
     if not overlaps:
         return 0.0
-    size = overlaps[0].shape[0]
-    indices = np.arange(size) if subspace is None else np.asarray(subspace, dtype=int)
-    transport = np.eye(len(indices), dtype=np.complex128)
+    first = B.cplx(overlaps[0])
+    size = first.shape[0]
+    indices = torch.arange(size, device=first.device) if subspace is None else B.index(
+        subspace, device=first.device
+    )
+    transport = torch.eye(len(indices), dtype=B.COMPLEX, device=first.device)
     for overlap in overlaps:
-        block = np.asarray(overlap)[np.ix_(indices, indices)]
-        unitary, _ = polar(block)
+        block = B.cplx(overlap, device=first.device)[indices][:, indices]
+        unitary, _ = B.polar(block)
         transport = transport @ unitary
-    return float(np.angle(np.linalg.det(transport)))
+    return float(torch.angle(torch.linalg.det(transport)))
 
 
-def line_integral_phase(points: np.ndarray, connection) -> float:
+def line_integral_phase(points: torch.Tensor, connection) -> float:
     """Midpoint line integral of a vector-valued Berry connection."""
-    points = np.asarray(points, dtype=float)
+    points = B.real(points)
     if points.shape[0] < 2:
         return 0.0
     total = 0.0
     for start, end in zip(points[:-1], points[1:]):
         midpoint = 0.5 * (start + end)
-        total += float(np.real(np.dot(connection(midpoint), end - start)))
-    return float(np.angle(np.exp(1j * total)))
+        field = B.cplx(connection(midpoint), device=points.device)
+        total += float(torch.sum(field * (end - start)).real)
+    return math.atan2(math.sin(total), math.cos(total))
 
 
 def phase_distance(value: float, target: float) -> float:
-    return float(abs(np.angle(np.exp(1j * (value - target)))))
+    difference = float(value) - float(target)
+    return abs(math.atan2(math.sin(difference), math.cos(difference)))

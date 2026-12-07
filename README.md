@@ -169,6 +169,12 @@ result = run(config, provider=provider)
 print(result.history)
 ```
 
+By default the callable receives a request whose `geometry` and `atomic_numbers`
+are host NumPy arrays and may return NumPy arrays or torch tensors; results are
+converted to `float64`/`complex128` tensors on the simulation `device`. Pass
+`CallableProvider(..., tensors=True)` to receive the native tensors instead (useful
+for torch-native engines on the GPU, avoiding host round trips).
+
 The callable may return the dictionary keys `energies`, `gradients`, `nacs`,
 `state_overlaps`, `dipoles`, `charges`, `wavefunction`, and `metadata` instead of
 constructing `ElectronicStructureResult` itself. See the runnable

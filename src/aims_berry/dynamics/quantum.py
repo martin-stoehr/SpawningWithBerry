@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 
-import numpy as np
-from scipy.integrate import solve_ivp
+import torch
 
+from .. import backend as B
 from ..core import MatrixSet
 
 
@@ -14,13 +15,13 @@ from ..core import MatrixSet
 class QuantumStepResult:
     """Accepted coefficients and diagnostics for one outer nuclear interval."""
 
-    amplitudes: np.ndarray
+    amplitudes: torch.Tensor
     substeps: int
     norm_before: float
     norm_after_raw: float
     convergence_error: float
     metric_residual: float
-    retained_overlap_eigenvalues: np.ndarray
+    retained_overlap_eigenvalues: torch.Tensor
 
 
 class QuantumPropagationError(RuntimeError):
@@ -31,17 +32,25 @@ class QuantumPropagationError(RuntimeError):
         self.result = result
 
 
-def regularized_metric(overlap: np.ndarray, threshold: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    overlap = 0.5 * (overlap + overlap.conj().T)
-    values, vectors = np.linalg.eigh(overlap)
+class MetricRegularizationError(torch.linalg.LinAlgError):
+    """Every overlap eigenvalue fell below the regularization cutoff."""
+
+
+def _retained_subspace(overlap: torch.Tensor, threshold: float) -> tuple[torch.Tensor, torch.Tensor]:
+    values, vectors = torch.linalg.eigh(B.hermitian_part(overlap))
     cutoff = threshold * max(float(values.max()), 1.0)
     keep = values > cutoff
-    if not np.any(keep):
-        raise np.linalg.LinAlgError("all overlap eigenvalues were removed by regularization")
-    vectors = vectors[:, keep]
-    values = values[keep]
-    s_half = (vectors * np.sqrt(values)) @ vectors.conj().T
-    s_minus_half = (vectors / np.sqrt(values)) @ vectors.conj().T
+    if not bool(torch.any(keep)):
+        raise MetricRegularizationError("all overlap eigenvalues were removed by regularization")
+    return vectors[:, keep], values[keep]
+
+
+def regularized_metric(overlap: torch.Tensor, threshold: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    overlap = B.cplx(overlap)
+    vectors, values = _retained_subspace(overlap, threshold)
+    root = torch.sqrt(values).to(B.COMPLEX)
+    s_half = (vectors * root) @ vectors.mH
+    s_minus_half = (vectors / root) @ vectors.mH
     return s_half, s_minus_half, values
 
 
@@ -57,23 +66,39 @@ def _midpoint(start: MatrixSet, end: MatrixSet | None) -> MatrixSet:
     )
 
 
-def _retained_subspace(overlap: np.ndarray, threshold: float) -> tuple[np.ndarray, np.ndarray]:
-    metric = 0.5 * (overlap + overlap.conj().T)
-    values, vectors = np.linalg.eigh(metric)
-    cutoff = threshold * max(float(values.max()), 1.0)
-    keep = values > cutoff
-    if not np.any(keep):
-        raise np.linalg.LinAlgError("all overlap eigenvalues were removed by regularization")
-    return vectors[:, keep], values[keep]
+def _energy_reference(coefficients: torch.Tensor, matrices: MatrixSet) -> float:
+    metric_norm0 = B.vdot(coefficients, matrices.overlap @ coefficients)
+    energy = B.vdot(coefficients, matrices.hamiltonian @ coefficients) / metric_norm0
+    norm_value, energy_value = torch.stack((metric_norm0.abs(), energy.real)).tolist()
+    if norm_value < 1.0e-14:
+        raise ValueError("cannot propagate a zero-metric-norm coefficient vector")
+    return energy_value
+
+
+def _projected_cayley(
+    midpoint: MatrixSet, dt: float, threshold: float, energy_reference: float
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return (retained vectors, retained eigenvalues, projected Cayley transfer)."""
+    effective = midpoint.hamiltonian - energy_reference * midpoint.overlap - 1j * midpoint.sdot
+    vectors, values = _retained_subspace(midpoint.overlap, threshold)
+    projected_s = torch.diag(values.to(B.COMPLEX))
+    projected_k = vectors.mH @ effective @ vectors
+    left = projected_s + 0.5j * dt * projected_k
+    right = projected_s - 0.5j * dt * projected_k
+    return vectors, values, torch.linalg.solve(left, right)
+
+
+def _phase(energy_reference: float, dt: float) -> complex:
+    return complex(math.cos(energy_reference * dt), -math.sin(energy_reference * dt))
 
 
 def cayley_step(
-    amplitudes: np.ndarray,
+    amplitudes: torch.Tensor,
     matrices: MatrixSet,
     dt: float,
     threshold: float = 1.0e-8,
     end_matrices: MatrixSet | None = None,
-) -> np.ndarray:
+) -> torch.Tensor:
     """Generalized midpoint Crank--Nicolson for ``S c_dot + tau c = -i H c``.
 
     A scalar energy reference is removed before the rational step and restored as a
@@ -83,32 +108,20 @@ def cayley_step(
     """
 
     midpoint = _midpoint(matrices, end_matrices)
-    coefficients = np.asarray(amplitudes, dtype=np.complex128)
-    metric_norm0 = np.vdot(coefficients, midpoint.overlap @ coefficients)
-    if abs(metric_norm0) < 1.0e-14:
-        raise ValueError("cannot propagate a zero-metric-norm coefficient vector")
-    energy_reference = float(
-        np.real(np.vdot(coefficients, midpoint.hamiltonian @ coefficients) / metric_norm0)
-    )
-    effective = midpoint.hamiltonian - energy_reference * midpoint.overlap - 1j * midpoint.sdot
-
-    vectors, values = _retained_subspace(midpoint.overlap, threshold)
-    projected_s = np.diag(values.astype(np.complex128))
-    projected_k = vectors.conj().T @ effective @ vectors
-    projected_c = vectors.conj().T @ coefficients
-    left = projected_s + 0.5j * dt * projected_k
-    right = projected_s - 0.5j * dt * projected_k
-    propagated = np.linalg.solve(left, right @ projected_c)
-    return np.exp(-1j * energy_reference * dt) * (vectors @ propagated)
+    coefficients = B.cplx(amplitudes, device=midpoint.overlap.device)
+    energy_reference = _energy_reference(coefficients, midpoint)
+    vectors, _values, transfer = _projected_cayley(midpoint, dt, threshold, energy_reference)
+    propagated = transfer @ (vectors.mH @ coefficients)
+    return _phase(energy_reference, dt) * (vectors @ propagated)
 
 
 def _metric_unitary_cayley_step(
-    amplitudes: np.ndarray,
+    amplitudes: torch.Tensor,
     start: MatrixSet,
     end: MatrixSet,
     dt: float,
     threshold: float,
-) -> np.ndarray:
+) -> torch.Tensor:
     """Apply the endpoint-metric polar factor of a generalized Cayley map.
 
     For ``tau + tau**H = dS/dt`` the exact coefficient propagator is an
@@ -123,69 +136,28 @@ def _metric_unitary_cayley_step(
     """
 
     midpoint = _midpoint(start, end)
-    coefficients = np.asarray(amplitudes, dtype=np.complex128)
-    metric_norm0 = np.vdot(coefficients, midpoint.overlap @ coefficients)
-    if abs(metric_norm0) < 1.0e-14:
-        raise ValueError("cannot propagate a zero-metric-norm coefficient vector")
-    energy_reference = float(
-        np.real(
-            np.vdot(coefficients, midpoint.hamiltonian @ coefficients)
-            / metric_norm0
-        )
-    )
-    effective = (
-        midpoint.hamiltonian
-        - energy_reference * midpoint.overlap
-        - 1j * midpoint.sdot
-    )
-    vectors, values = _retained_subspace(midpoint.overlap, threshold)
-    projected_s = np.diag(values.astype(np.complex128))
-    projected_k = vectors.conj().T @ effective @ vectors
-    left = projected_s + 0.5j * dt * projected_k
-    right = projected_s - 0.5j * dt * projected_k
-    transfer = np.linalg.solve(left, right)
-    raw_map = (
-        np.exp(-1j * energy_reference * dt)
-        * vectors
-        @ transfer
-        @ vectors.conj().T
-    )
+    coefficients = B.cplx(amplitudes, device=midpoint.overlap.device)
+    energy_reference = _energy_reference(coefficients, midpoint)
+    vectors, values, transfer = _projected_cayley(midpoint, dt, threshold, energy_reference)
+    raw_map = _phase(energy_reference, dt) * (vectors @ transfer @ vectors.mH)
 
     dimension = start.overlap.shape[0]
-    _start_half, _start_minus_half, start_values = regularized_metric(
-        start.overlap, threshold
-    )
-    _end_half, _end_minus_half, end_values = regularized_metric(
-        end.overlap, threshold
-    )
-    if (
-        len(values) != dimension
-        or len(start_values) != dimension
-        or len(end_values) != dimension
-    ):
+    start_values = _retained_subspace(start.overlap, threshold)[1]
+    end_values = _retained_subspace(end.overlap, threshold)[1]
+    if len(values) != dimension or len(start_values) != dimension or len(end_values) != dimension:
         return raw_map @ coefficients
 
     # Cholesky coordinates avoid the extra eigendecomposition reconstruction
     # error of symmetric square roots: S=L L**H and y=L**H c.
-    start_cholesky = np.linalg.cholesky(
-        0.5 * (start.overlap + start.overlap.conj().T)
-    )
-    end_cholesky = np.linalg.cholesky(
-        0.5 * (end.overlap + end.overlap.conj().T)
-    )
-    identity = np.eye(dimension, dtype=np.complex128)
-    start_inverse_adjoint = np.linalg.solve(
-        start_cholesky.conj().T, identity
-    )
-    end_inverse_adjoint = np.linalg.solve(end_cholesky.conj().T, identity)
-    whitened = (
-        end_cholesky.conj().T @ raw_map @ start_inverse_adjoint
-    )
-    left_vectors, _singular_values, right_vectors = np.linalg.svd(whitened)
+    start_cholesky = torch.linalg.cholesky(B.hermitian_part(start.overlap))
+    end_cholesky = torch.linalg.cholesky(B.hermitian_part(end.overlap))
+    identity = torch.eye(dimension, dtype=B.COMPLEX, device=coefficients.device)
+    start_inverse_adjoint = torch.linalg.solve(start_cholesky.mH, identity)
+    end_inverse_adjoint = torch.linalg.solve(end_cholesky.mH, identity)
+    whitened = end_cholesky.mH @ raw_map @ start_inverse_adjoint
+    left_vectors, _singular_values, right_vectors = torch.linalg.svd(whitened)
     unitary = left_vectors @ right_vectors
-    corrected_map = (
-        end_inverse_adjoint @ unitary @ start_cholesky.conj().T
-    )
+    corrected_map = end_inverse_adjoint @ unitary @ start_cholesky.mH
     return corrected_map @ coefficients
 
 
@@ -201,25 +173,113 @@ def _interpolated_metric_matrices(
     hamiltonian = (1.0 - fraction) * start.hamiltonian + fraction * end.hamiltonian
     raw_tau = (1.0 - fraction) * start.sdot + fraction * end.sdot
     metric_derivative = (end.overlap - start.overlap) / dt
-    tau = 0.5 * (raw_tau - raw_tau.conj().T) + 0.5 * metric_derivative
+    tau = 0.5 * (raw_tau - raw_tau.mH) + 0.5 * metric_derivative
     return MatrixSet(overlap, hamiltonian, tau)
 
 
+def _retained_counts(values: torch.Tensor, threshold: float) -> torch.Tensor:
+    """Number of retained eigenvalues per batch entry (``values`` ascending)."""
+    cutoff = threshold * torch.clamp(values[..., -1], min=1.0)
+    return (values > cutoff[..., None]).sum(dim=-1)
+
+
+class _RefinementLevel:
+    """All coefficient-independent work for ``substeps`` interpolated Cayley steps.
+
+    Interpolated node and midpoint matrices, their eigendecompositions, and the
+    node Cholesky factors are formed as batched tensors.  Only the energy
+    reference and the Cayley solve depend on the coefficients and remain
+    sequential.  Arithmetic follows :func:`_metric_unitary_cayley_step` applied to
+    :func:`_interpolated_metric_matrices` nodes.
+    """
+
+    def __init__(self, start: MatrixSet, end: MatrixSet, dt: float, substeps: int, threshold: float):
+        device = start.overlap.device
+        fractions = (
+            torch.arange(substeps + 1, dtype=B.REAL, device=device) / substeps
+        )[:, None, None]
+        weights = 1.0 - fractions
+        overlap = weights * start.overlap + fractions * end.overlap
+        hamiltonian = weights * start.hamiltonian + fractions * end.hamiltonian
+        raw_tau = weights * start.sdot + fractions * end.sdot
+        metric_derivative = (end.overlap - start.overlap) / dt
+        tau = 0.5 * (raw_tau - raw_tau.mH) + 0.5 * metric_derivative
+        self.dt = dt / substeps
+        self.substeps = substeps
+        self.threshold = threshold
+        self.mid_overlap = 0.5 * (overlap[:-1] + overlap[1:])
+        self.mid_hamiltonian = 0.5 * (hamiltonian[:-1] + hamiltonian[1:])
+        self.mid_tau = 0.5 * (tau[:-1] + tau[1:])
+        self.mid_values, self.mid_vectors = torch.linalg.eigh(B.hermitian_part(self.mid_overlap))
+        node_metric = B.hermitian_part(overlap)
+        node_values = torch.linalg.eigvalsh(node_metric)
+        dimension = overlap.shape[-1]
+        mid_counts = _retained_counts(self.mid_values, threshold)
+        node_counts = _retained_counts(node_values, threshold)
+        full = (mid_counts == dimension) & (node_counts[:-1] == dimension) & (node_counts[1:] == dimension)
+        self.full_rank = full.tolist()
+        self.mid_counts = mid_counts.tolist()
+        self.node_cholesky = None
+        self.node_inverse_adjoint = None
+        if any(self.full_rank):
+            cholesky, info = torch.linalg.cholesky_ex(node_metric)
+            identity = torch.eye(dimension, dtype=B.COMPLEX, device=device).expand_as(cholesky)
+            self.node_cholesky = cholesky
+            self.node_inverse_adjoint = torch.linalg.solve(cholesky.mH, identity)
+            if bool(torch.any(info != 0)):
+                failed = (info != 0).tolist()
+                self.full_rank = [
+                    ok and not failed[k] and not failed[k + 1] for k, ok in enumerate(self.full_rank)
+                ]
+
+    def step(self, coefficients: torch.Tensor, index: int) -> torch.Tensor:
+        overlap = self.mid_overlap[index]
+        hamiltonian = self.mid_hamiltonian[index]
+        dt = self.dt
+        metric_norm0 = B.vdot(coefficients, overlap @ coefficients)
+        energy = (B.vdot(coefficients, hamiltonian @ coefficients) / metric_norm0).real
+        effective = hamiltonian - energy * overlap - 1j * self.mid_tau[index]
+        count = self.mid_counts[index]
+        if count == 0:
+            raise MetricRegularizationError("all overlap eigenvalues were removed by regularization")
+        vectors = self.mid_vectors[index][:, -count:]
+        values = self.mid_values[index][-count:]
+        projected_s = torch.diag(values.to(B.COMPLEX))
+        projected_k = vectors.mH @ effective @ vectors
+        transfer = torch.linalg.solve(
+            projected_s + 0.5j * dt * projected_k, projected_s - 0.5j * dt * projected_k
+        )
+        phase = torch.exp(-1j * energy * dt)
+        raw_map = phase * (vectors @ transfer @ vectors.mH)
+        if not self.full_rank[index]:
+            return raw_map @ coefficients
+        whitened = self.node_cholesky[index + 1].mH @ raw_map @ self.node_inverse_adjoint[index]
+        left_vectors, _singular_values, right_vectors = torch.linalg.svd(whitened)
+        corrected_map = (
+            self.node_inverse_adjoint[index + 1]
+            @ (left_vectors @ right_vectors)
+            @ self.node_cholesky[index].mH
+        )
+        return corrected_map @ coefficients
+
+
 def _phase_aligned_metric_error(
-    coarse: np.ndarray,
-    fine: np.ndarray,
-    overlap: np.ndarray,
+    coarse: torch.Tensor,
+    fine: torch.Tensor,
+    overlap: torch.Tensor,
 ) -> float:
-    inner = np.vdot(coarse, overlap @ fine)
-    if abs(inner) < 1.0e-15:
+    overlap = B.cplx(overlap, device=fine.device)
+    inner = B.vdot(coarse, overlap @ fine)
+    magnitude = float(inner.abs())
+    if magnitude < 1.0e-15:
         return float("inf")
-    aligned_coarse = coarse * (inner / abs(inner))
+    aligned_coarse = coarse * (inner / magnitude)
     difference = fine - aligned_coarse
-    return float(np.sqrt(max(metric_norm(difference, overlap), 0.0)))
+    return math.sqrt(max(metric_norm(difference, overlap), 0.0))
 
 
 def adaptive_cayley_step(
-    amplitudes: np.ndarray,
+    amplitudes: torch.Tensor,
     start: MatrixSet,
     end: MatrixSet,
     dt: float,
@@ -249,34 +309,27 @@ def adaptive_cayley_step(
     # fine solution against which to test the first Cayley map.
     if floor > dt:
         floor = dt / 4096.0
-    maximum = max(1, int(np.floor(dt / floor + 1.0e-12)))
-    maximum_power = 1 << int(np.floor(np.log2(maximum)))
+    maximum = max(1, int(math.floor(dt / floor + 1.0e-12)))
+    maximum_power = 1 << int(math.floor(math.log2(maximum)))
 
-    coefficients = np.asarray(amplitudes, dtype=np.complex128)
+    coefficients = B.cplx(amplitudes, device=start.overlap.device)
     norm_before = metric_norm(coefficients, start.overlap)
     if norm_before <= 0:
         raise ValueError("cannot propagate a non-positive metric norm")
     raw_mid_tau = 0.5 * (start.sdot + end.sdot)
     metric_derivative = (end.overlap - start.overlap) / dt
-    metric_residual = float(
-        np.max(np.abs(metric_derivative - raw_mid_tau - raw_mid_tau.conj().T))
-    )
+    metric_residual = float(torch.max(torch.abs(metric_derivative - raw_mid_tau - raw_mid_tau.mH)))
     retained = _retained_subspace(end.overlap, threshold)[1]
 
-    previous: np.ndarray | None = None
+    previous: torch.Tensor | None = None
     last: QuantumStepResult | None = None
     substeps = 1
+    _energy_reference(coefficients, start)  # rejects a zero-metric-norm vector up front
     while substeps <= maximum_power:
-        propagated = coefficients.copy()
-        sub_dt = dt / substeps
+        propagated = coefficients.clone()
+        level = _RefinementLevel(start, end, dt, substeps, threshold)
         for index in range(substeps):
-            left = _interpolated_metric_matrices(start, end, dt, index / substeps)
-            right = _interpolated_metric_matrices(
-                start, end, dt, (index + 1) / substeps
-            )
-            propagated = _metric_unitary_cayley_step(
-                propagated, left, right, sub_dt, threshold
-            )
+            propagated = level.step(propagated, index)
         norm_after = metric_norm(propagated, end.overlap)
         convergence_error = (
             float("inf")
@@ -290,7 +343,7 @@ def adaptive_cayley_step(
             norm_after_raw=norm_after,
             convergence_error=convergence_error,
             metric_residual=metric_residual,
-            retained_overlap_eigenvalues=retained.copy(),
+            retained_overlap_eigenvalues=retained.clone(),
         )
         if (
             previous is not None
@@ -315,34 +368,38 @@ def adaptive_cayley_step(
 
 
 def rk45_step(
-    amplitudes: np.ndarray,
+    amplitudes: torch.Tensor,
     matrices: MatrixSet,
     dt: float,
     threshold: float = 1.0e-8,
     end_matrices: MatrixSet | None = None,
-) -> np.ndarray:
+) -> torch.Tensor:
+    """Propagate with the frozen midpoint generator ``-i S^{-1} (H - E_ref S - i tau)``.
+
+    The generator is constant over the interval, so the exact flow is its matrix
+    exponential; this replaces the former adaptive Runge--Kutta (RK45) quadrature of
+    the same linear ODE (``rtol=1e-9``) with its exact solution.
+    """
     midpoint = _midpoint(matrices, end_matrices)
-    coefficients = np.asarray(amplitudes, dtype=np.complex128)
-    norm = np.vdot(coefficients, midpoint.overlap @ coefficients)
-    energy_reference = float(
-        np.real(np.vdot(coefficients, midpoint.hamiltonian @ coefficients) / norm)
-    )
+    coefficients = B.cplx(amplitudes, device=midpoint.overlap.device)
+    energy_reference = _energy_reference(coefficients, midpoint)
     _, s_minus_half, _ = regularized_metric(midpoint.overlap, threshold)
     sinv = s_minus_half @ s_minus_half
     effective = midpoint.hamiltonian - energy_reference * midpoint.overlap - 1j * midpoint.sdot
     generator = -1j * sinv @ effective
-    result = solve_ivp(lambda _t, y: generator @ y, (0.0, dt), coefficients, rtol=1e-9, atol=1e-11)
-    if not result.success:
-        raise RuntimeError(result.message)
-    return np.exp(-1j * energy_reference * dt) * np.asarray(result.y[:, -1], dtype=np.complex128)
+    propagated = torch.linalg.matrix_exp(dt * generator) @ coefficients
+    return _phase(energy_reference, dt) * propagated
 
 
-def metric_norm(amplitudes: np.ndarray, overlap: np.ndarray) -> float:
-    return float(np.real(np.vdot(amplitudes, overlap @ amplitudes)))
+def metric_norm(amplitudes: torch.Tensor, overlap: torch.Tensor) -> float:
+    amplitudes = B.cplx(amplitudes)
+    overlap = B.cplx(overlap, device=amplitudes.device)
+    return float(B.vdot(amplitudes, overlap @ amplitudes).real)
 
 
-def normalize(amplitudes: np.ndarray, overlap: np.ndarray) -> np.ndarray:
+def normalize(amplitudes: torch.Tensor, overlap: torch.Tensor) -> torch.Tensor:
+    amplitudes = B.cplx(amplitudes)
     norm = metric_norm(amplitudes, overlap)
     if norm <= 0:
         raise ValueError("non-positive wavefunction norm")
-    return amplitudes / np.sqrt(norm)
+    return amplitudes / math.sqrt(norm)

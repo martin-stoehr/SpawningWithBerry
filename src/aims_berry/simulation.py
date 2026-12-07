@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
+from . import backend as B
 from .config import SimulationConfig, config_from_dict
 from .core import MatrixSet, SimulationState, TrajectoryBasisFunction
 from .dynamics.classical import berry_boris_step, velocity_verlet
@@ -83,10 +85,10 @@ class SimulationResult:
     events: tuple[dict[str, Any], ...]
 
 
-def _array_payload(value: np.ndarray | None) -> dict[str, Any] | None:
+def _array_payload(value: torch.Tensor | np.ndarray | None) -> dict[str, Any] | None:
     if value is None:
         return None
-    array = np.asarray(value)
+    array = B.to_numpy(value)
     payload: dict[str, Any] = {"real": array.real.tolist(), "shape": list(array.shape)}
     if np.iscomplexobj(array):
         payload["imag"] = array.imag.tolist()
@@ -213,7 +215,7 @@ class SpawnReplaySnapshot:
     forced_nuclear_time_steps: dict[str, float] = dataclasses.field(default_factory=dict)
     replay_suppressed: dict[tuple[str, int], float] = dataclasses.field(default_factory=dict)
     quantum_energy_gate_active: bool = False
-    centroid_nacs: dict[str, np.ndarray] = dataclasses.field(default_factory=dict)
+    centroid_nacs: dict[str, torch.Tensor] = dataclasses.field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -352,6 +354,7 @@ class SimulationRunner:
         self.config = config
         self.provider = provider
         self.is_restart = restart
+        self.device = B.set_device(config.device)
         self.atoms, initial_positions = read_xyz(config.geometry, config.geometry_units)
         self.atomic_numbers = atomic_numbers(self.atoms)
         masses, widths = masses_and_widths(
@@ -366,7 +369,7 @@ class SimulationRunner:
         self.gauge_tracker = GaugeTracker()
         self.centroid_cache: dict[bytes, ElectronicStructureResult] = {}
         self.centroid_previous: dict[str, WavefunctionState] = {}
-        self.centroid_nac_previous: dict[str, np.ndarray] = {}
+        self.centroid_nac_previous: dict[str, torch.Tensor] = {}
         self.active_spawn_snapshot: SpawnReplaySnapshot | None = None
         self.active_replay: ReplayWindow | None = None
         self.active_step_snapshot: SpawnReplaySnapshot | None = None
@@ -433,7 +436,7 @@ class SimulationRunner:
                 state=config.initial_state,
                 identifier=f"tbf-{config.random_seed:016x}-0000",
             )
-            self.state = SimulationState([trajectory], np.ones(1, dtype=np.complex128))
+            self.state = SimulationState([trajectory], torch.ones(1, dtype=B.COMPLEX, device=self.device))
         self.electronic_pool: ProcessPoolExecutor | None = None
         if self.electronic_workers > 1:
             self.electronic_pool = ProcessPoolExecutor(
@@ -478,7 +481,7 @@ class SimulationRunner:
 
     def _request(
         self,
-        geometry: np.ndarray,
+        geometry: torch.Tensor,
         active_state: int,
         time: float,
         previous=None,
@@ -498,7 +501,7 @@ class SimulationRunner:
         return ElectronicStructureRequest(
             atoms=self.atoms,
             atomic_numbers=self.atomic_numbers,
-            geometry=np.asarray(geometry, dtype=float),
+            geometry=B.real(geometry, device=self.device),
             states=tuple(range(self.config.num_states)),
             properties=frozenset(properties),
             active_state=active_state,
@@ -513,7 +516,7 @@ class SimulationRunner:
 
     def _evaluate(
         self,
-        geometry: np.ndarray,
+        geometry: torch.Tensor,
         active_state: int,
         time: float,
         previous=None,
@@ -557,7 +560,7 @@ class SimulationRunner:
                             sum(values.values()) if isinstance(values, dict) else values
                         )
                     self.runtime_metrics["gradient_evaluations"] += float(
-                        np.count_nonzero(result.gradient_mask)
+                        int(torch.count_nonzero(result.gradient_mask))
                         if result.gradient_mask is not None else 0
                     )
                     self.runtime_metrics["nac_evaluations"] += float(
@@ -646,16 +649,16 @@ class SimulationRunner:
         self,
         left: TrajectoryBasisFunction,
         right: TrajectoryBasisFunction,
-        geometry: np.ndarray,
+        geometry: torch.Tensor,
     ) -> bytes:
         pair = self._centroid_pair_key(left, right).encode()
-        return pair + b"\0" + np.round(geometry, 12).tobytes()
+        return pair + b"\0" + np.round(B.to_numpy(geometry), 12).tobytes()
 
     def _evaluate_centroid(
         self,
         left: TrajectoryBasisFunction,
         right: TrajectoryBasisFunction,
-        geometry: np.ndarray,
+        geometry: torch.Tensor,
     ) -> ElectronicStructureResult:
         key = self._centroid_key(left, right, geometry)
         if key not in self.centroid_cache:
@@ -681,14 +684,14 @@ class SimulationRunner:
                 and result.nac_mask[left.state, right.state]
             ):
                 state_i, state_j = left.state, right.state
-                current_nac = result.nac_between(state_i, state_j).copy()
+                current_nac = result.nac_between(state_i, state_j).clone()
                 previous_nac = self.centroid_nac_previous.get(pair)
                 phase = 1.0 + 0.0j
                 if previous_nac is not None:
-                    overlap = np.vdot(previous_nac.reshape(-1), current_nac.reshape(-1))
-                    if abs(overlap) > 1.0e-14:
-                        phase = np.exp(-1j * np.angle(overlap))
-                        current_nac *= phase
+                    overlap = B.vdot(previous_nac.to(current_nac.device), current_nac)
+                    if float(overlap.abs()) > 1.0e-14:
+                        phase = complex(B.angle_phase(overlap))
+                        current_nac = current_nac * phase
                         result.nacs[state_i, state_j] = current_nac
                         result.nacs[state_j, state_i] = -current_nac.conj()
                 self.centroid_nac_previous[pair] = current_nac
@@ -715,7 +718,7 @@ class SimulationRunner:
         total_pairs = len(self.state.trajectories) * (len(self.state.trajectories) - 1) // 2
         active_pairs = 0
         if self.electronic_pool is not None:
-            pairs: list[tuple[TrajectoryBasisFunction, TrajectoryBasisFunction, np.ndarray]] = []
+            pairs: list[tuple[TrajectoryBasisFunction, TrajectoryBasisFunction, torch.Tensor]] = []
             for index, left in enumerate(self.state.trajectories):
                 for right in self.state.trajectories[index + 1:]:
                     if abs(gaussian_overlap(left, right, electronic=False)) < self.config.pair_overlap_threshold:
@@ -789,7 +792,7 @@ class SimulationRunner:
                     return True
         return False
 
-    def _npi_tdc(self, electronic: ElectronicStructureResult) -> np.ndarray:
+    def _npi_tdc(self, electronic: ElectronicStructureResult) -> torch.Tensor:
         if electronic.state_overlaps is None:
             raise RuntimeError("NPI coupling requested without a state-overlap matrix")
         interval = float(
@@ -838,7 +841,7 @@ class SimulationRunner:
         """Return deterministic overlap cutoffs, starting with the configured value."""
         configured = float(self.config.regularization_threshold)
         canonical = (1.0e-4, 1.0e-5, 1.0e-6, 1.0e-8)
-        if np.isclose(configured, canonical[0], rtol=0.0, atol=1.0e-16):
+        if abs(configured - canonical[0]) <= 1.0e-16:
             return canonical
         return (configured,)
 
@@ -871,7 +874,7 @@ class SimulationRunner:
         if trajectory.electronic is None:
             raise RuntimeError(f"trajectory {trajectory.label} has no electronic energy")
         kinetic = float(
-            np.sum(trajectory.momenta**2 / (2.0 * trajectory.masses))
+            torch.sum(trajectory.momenta**2 / (2.0 * trajectory.masses))
         )
         potential = float(trajectory.electronic.energies[trajectory.state])
         return kinetic, potential, kinetic + potential
@@ -927,16 +930,16 @@ class SimulationRunner:
     def _check_quantum_energy(self) -> float:
         if self.state.matrices is None:
             raise RuntimeError("quantum energy requires assembled matrices")
-        denominator = np.vdot(
+        denominator = B.vdot(
             self.state.amplitudes,
             self.state.matrices.overlap @ self.state.amplitudes,
         )
-        energy = float(np.real(
-            np.vdot(
+        energy = float((
+            B.vdot(
                 self.state.amplitudes,
                 self.state.matrices.hamiltonian @ self.state.amplitudes,
             ) / denominator
-        ))
+        ).real)
         if self.quantum_energy_reference is None:
             self.quantum_energy_reference = energy
         else:
@@ -973,7 +976,7 @@ class SimulationRunner:
         else:
             gradient0 = trajectory.electronic.gradients[trajectory.state]
 
-            def gradient_at(positions: np.ndarray) -> np.ndarray:
+            def gradient_at(positions: torch.Tensor) -> torch.Tensor:
                 nonlocal endpoint
                 endpoint = self._evaluate(
                     positions,
@@ -1017,7 +1020,7 @@ class SimulationRunner:
             replay_suppressed=copy.deepcopy(self.replay_suppressed),
             quantum_energy_gate_active=self.quantum_energy_gate_active,
             centroid_nacs={
-                key: value.copy()
+                key: B.cplx(value).clone()
                 for key, value in self.centroid_nac_previous.items()
             },
         )
@@ -1055,7 +1058,7 @@ class SimulationRunner:
         self.replay_suppressed = copy.deepcopy(snapshot.replay_suppressed)
         self.quantum_energy_gate_active = snapshot.quantum_energy_gate_active
         self.centroid_nac_previous = {
-            key: value.copy() for key, value in snapshot.centroid_nacs.items()
+            key: B.cplx(value).clone() for key, value in snapshot.centroid_nacs.items()
         }
         self.previous_step_start_snapshot = None
 
@@ -1113,7 +1116,7 @@ class SimulationRunner:
                         if completed is not None:
                             emitted.append(completed)
                         continue
-                    nac = np.zeros_like(trajectory.positions, dtype=np.complex128)
+                    nac = torch.zeros_like(trajectory.positions, dtype=B.COMPLEX)
                     coupling = abs(
                         self._npi_tdc(trajectory.electronic)[trajectory.state, target]
                     )
@@ -1135,8 +1138,8 @@ class SimulationRunner:
                     )
                 candidate = SpawnCandidate(
                     index, target, coupling, trajectory.time,
-                    trajectory.positions.copy(), trajectory.momenta.copy(), nac.copy(),
-                    trajectory.electronic.energies.copy(),
+                    trajectory.positions.clone(), trajectory.momenta.clone(), nac.clone(),
+                    trajectory.electronic.energies.clone(),
                     parent_id=trajectory.identifier,
                 )
                 crossing_entry = None
@@ -1160,8 +1163,8 @@ class SimulationRunner:
                             crossing_entry = dataclasses.replace(
                                 candidate,
                                 time=entry_parent.time,
-                                positions=entry_parent.positions.copy(),
-                                momenta=entry_parent.momenta.copy(),
+                                positions=entry_parent.positions.clone(),
+                                momenta=entry_parent.momenta.clone(),
                             )
                     self._capture_spawn_snapshot(key, crossing_snapshot)
                 completed = self.monitor.observe(candidate, entry=crossing_entry)
@@ -1260,11 +1263,11 @@ class SimulationRunner:
             self.active_spawn_snapshot = None
             return
         parent_energy = float(
-            np.sum(candidate.momenta**2 / (2.0 * parent.masses))
+            torch.sum(candidate.momenta**2 / (2.0 * parent.masses))
             + candidate.energies[parent.state]
         )
         child_energy = float(
-            np.sum(child.momenta**2 / (2.0 * child.masses))
+            torch.sum(child.momenta**2 / (2.0 * child.masses))
             + candidate.energies[child.state]
         )
         energy_mismatch = abs(child_energy - parent_energy)
@@ -1574,7 +1577,7 @@ class SimulationRunner:
             .items()
         }
         self.centroid_nac_previous = {
-            str(key): _array_from_payload(value)
+            str(key): B.cplx(_array_from_payload(value))
             for key, value in metadata.get("runtime", {}).get(
                 "centroid_nacs", {}
             ).items()
@@ -1892,7 +1895,7 @@ class SimulationRunner:
                     }
                 self.state.matrices = end_matrices
                 population_sum = float(
-                    np.sum(self.state.populations(num_states=self.config.num_states))
+                    torch.sum(self.state.populations(num_states=self.config.num_states))
                 )
                 endpoint_norm = metric_norm(
                     self.state.amplitudes, end_matrices.overlap
@@ -2010,7 +2013,13 @@ def restart_from_checkpoint(
     provider: ElectronicStructureProvider | None = None,
     *,
     simulation_time: float | None = None,
+    device: str | None = None,
 ) -> SimulationResult:
+    """Resume from a checkpoint, optionally on a different ``device``.
+
+    Checkpoints hold host arrays only, so a run saved on a GPU restarts on the
+    CPU (or another GPU) and vice versa; results agree to floating-point roundoff.
+    """
     checkpoint_directory = Path(checkpoint_directory).resolve()
     current = checkpoint_directory if checkpoint_directory.name == "current" else checkpoint_directory / "current"
     metadata = json.loads((current / "checkpoint.json").read_text())
@@ -2024,4 +2033,6 @@ def restart_from_checkpoint(
             )
         config = dataclasses.replace(config, simulation_time=endpoint)
     config = dataclasses.replace(config, run_directory=current.parent.parent)
+    if device is not None:
+        config = dataclasses.replace(config, device=str(device))
     return run(config, provider, restart=True)

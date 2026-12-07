@@ -31,6 +31,10 @@ def _parser() -> argparse.ArgumentParser:
         type=float,
         help="extend the checkpoint endpoint in atomic units",
     )
+    restart.add_argument(
+        "--device",
+        help="continue on this device (cpu, cuda, cuda:N) instead of the original one",
+    )
     analyze = commands.add_parser("analyze", help="export observables and plots")
     analyze.add_argument("history", type=Path, help="simulation.h5 or its run directory")
     analyze.add_argument("--input", type=Path, help="input file defining observable records")
@@ -96,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
         result = restart_from_checkpoint(
             args.checkpoint,
             simulation_time=args.simulation_time,
+            device=args.device,
         )
         print(result.history)
         return 0

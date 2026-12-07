@@ -6,6 +6,7 @@ import numpy as np
 from scipy.linalg import expm
 from scipy.integrate import solve_ivp
 
+from aims_berry.backend import to_numpy
 from aims_berry.core import MatrixSet
 from aims_berry.dynamics import adaptive_cayley_step, metric_norm
 
@@ -16,6 +17,7 @@ PHYSICAL_HAMILTONIAN = np.asarray(
 
 
 def _phase_aligned_error(reference, trial, overlap):
+    reference, trial, overlap = map(to_numpy, (reference, trial, overlap))
     inner = np.vdot(reference, overlap @ trial)
     aligned = trial * np.exp(-1j * np.angle(inner))
     difference = aligned - reference
@@ -63,11 +65,11 @@ def _exact_moving_coefficients(time, initial):
 
 
 def _pyspawn_full_diagonal_step(coefficients, start, end, dt):
-    result = coefficients.copy()
+    result = to_numpy(coefficients).copy()
     for matrices in (start, end):
         effective = np.linalg.solve(
-            matrices.overlap,
-            matrices.hamiltonian - 1j * matrices.sdot,
+            to_numpy(matrices.overlap),
+            to_numpy(matrices.hamiltonian - 1j * matrices.sdot),
         )
         eigenvalues, eigenvectors = np.linalg.eig(-0.5j * dt * effective)
         result = eigenvectors @ (

@@ -158,6 +158,7 @@ class PySCFProvider(BaseProvider):
         started = time.perf_counter()
         timings: dict[str, Any] = {}
         self.capabilities.require(request.properties)
+        request = request.numpy()  # PySCF is a host NumPy backend
         fci, gto, mcscf, scf = self._imports()
         molecule = gto.M(
             atom=[(atom, tuple(position)) for atom, position in zip(request.atoms, request.geometry)],

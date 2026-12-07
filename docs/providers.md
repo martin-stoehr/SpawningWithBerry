@@ -10,6 +10,13 @@ All arrays are validated before dynamics: energies `(nstate,)`, gradients
 `(nstate,natom,3)`, NACs `(nstate,nstate,natom,3)`, and overlaps `(nstate,nstate)`.
 Values must be finite and NACs must be anti-Hermitian in their state indices.
 
+Request geometries and atomic numbers are torch tensors (`float64`, `int64`) on the
+simulation device. Results may hold NumPy arrays or tensors; `validate(request)`
+converts them to `float64`/`complex128` tensors on the request's device. NumPy-native
+backends (PySCF, the analytic models) call `request.numpy()` for a host view and
+convert only at that boundary; torch-native backends (e.g. seqm) should work on the
+tensors directly so that data never leaves the GPU.
+
 For a home-built calculator, wrap one callable without modifying the driver:
 
 ```python

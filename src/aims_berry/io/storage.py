@@ -11,7 +11,9 @@ from typing import Any
 
 import h5py
 import numpy as np
+import torch
 
+from .. import backend as B
 from .._version import __version__, version_info
 from ..config import BOHR_PER_ANGSTROM, SimulationConfig
 from ..core import SimulationState
@@ -150,7 +152,11 @@ class HDF5Writer:
             if name in steps:
                 del steps[name]
             group = steps.create_group(name)
-            trajectories = state.trajectories
+            trajectories = [_HostTrajectory(t) for t in state.trajectories]
+            amplitudes = B.to_numpy(state.amplitudes)
+            overlap_matrix = (
+                B.to_numpy(state.matrices.overlap) if state.matrices is not None else None
+            )
             group.attrs["time"] = state.quantum_time
             group.create_dataset("positions", data=np.asarray([t.positions for t in trajectories]))
             group.create_dataset("momenta", data=np.asarray([t.momenta for t in trajectories]))
@@ -161,11 +167,13 @@ class HDF5Writer:
             group.create_dataset("labels", data=np.asarray([t.label for t in trajectories], dtype=strings))
             group.create_dataset("ids", data=np.asarray([t.identifier for t in trajectories], dtype=strings))
             group.create_dataset("parents", data=np.asarray([t.parent_id or "" for t in trajectories], dtype=strings))
-            group.create_dataset("amplitudes", data=state.amplitudes)
-            group.create_dataset("populations", data=state.populations(num_states=num_states))
+            group.create_dataset("amplitudes", data=amplitudes)
+            group.create_dataset(
+                "populations", data=B.to_numpy(state.populations(num_states=num_states))
+            )
             group.attrs["metric_norm"] = (
-                float(np.real(np.vdot(state.amplitudes, state.matrices.overlap @ state.amplitudes)))
-                if state.matrices is not None else float(np.vdot(state.amplitudes, state.amplitudes).real)
+                float(np.real(np.vdot(amplitudes, overlap_matrix @ amplitudes)))
+                if overlap_matrix is not None else float(np.vdot(amplitudes, amplitudes).real)
             )
             energies = np.full((len(trajectories), num_states), np.nan)
             gradients = np.full((len(trajectories), num_states, trajectories[0].positions.shape[0], 3), np.nan)
@@ -241,13 +249,13 @@ class HDF5Writer:
                 default=_json_default,
             )
             if state.matrices is not None:
-                group.create_dataset("H", data=state.matrices.hamiltonian)
-                group.create_dataset("S", data=state.matrices.overlap)
-                group.create_dataset("Sdot", data=state.matrices.sdot)
-                denominator = np.vdot(state.amplitudes, state.matrices.overlap @ state.amplitudes)
+                hamiltonian = B.to_numpy(state.matrices.hamiltonian)
+                group.create_dataset("H", data=hamiltonian)
+                group.create_dataset("S", data=overlap_matrix)
+                group.create_dataset("Sdot", data=B.to_numpy(state.matrices.sdot))
+                denominator = np.vdot(amplitudes, overlap_matrix @ amplitudes)
                 quantum_energy = float(np.real(
-                    np.vdot(state.amplitudes, state.matrices.hamiltonian @ state.amplitudes)
-                    / denominator
+                    np.vdot(amplitudes, hamiltonian @ amplitudes) / denominator
                 ))
                 reference = (
                     quantum_energy
@@ -258,15 +266,13 @@ class HDF5Writer:
                 group.attrs["quantum_energy_reference"] = reference
                 group.attrs["quantum_energy_drift"] = quantum_energy - reference
                 group.attrs["hamiltonian_hermiticity_residual"] = float(
-                    np.max(np.abs(
-                        state.matrices.hamiltonian - state.matrices.hamiltonian.conj().T
-                    ))
+                    np.max(np.abs(hamiltonian - hamiltonian.conj().T))
                 )
             if diagnostics:
                 for key, value in diagnostics.items():
                     if value is None:
                         continue
-                    array = np.asarray(value)
+                    array = _host_array(value)
                     if array.ndim:
                         group.create_dataset(key, data=array)
                     else:
@@ -295,6 +301,42 @@ class HDF5Writer:
                 self.readable_root,
                 changed_step=state.step,
             )
+
+
+class _HostTrajectory:
+    """Host NumPy view of one TBF and its electronic result for output."""
+
+    def __init__(self, trajectory) -> None:
+        self.positions = B.to_numpy(trajectory.positions)
+        self.momenta = B.to_numpy(trajectory.momenta)
+        self.widths = B.to_numpy(trajectory.widths)
+        self.masses = B.to_numpy(trajectory.masses)
+        self.state = trajectory.state
+        self.label = trajectory.label
+        self.identifier = trajectory.identifier
+        self.parent_id = trajectory.parent_id
+        self.phase = trajectory.phase
+        self.electronic = (
+            None if trajectory.electronic is None else _HostElectronic(trajectory.electronic)
+        )
+
+
+class _HostElectronic:
+    def __init__(self, result) -> None:
+        for name in (
+            "energies", "gradients", "gradient_mask", "nacs", "nac_mask", "state_overlaps",
+        ):
+            setattr(self, name, B.to_numpy(getattr(result, name)))
+        self.metadata = result.metadata
+
+    def nac_between(self, bra: int, ket: int) -> np.ndarray:
+        return self.nacs[bra, ket]
+
+
+def _host_array(value: Any) -> np.ndarray:
+    if isinstance(value, (list, tuple)) and any(isinstance(item, torch.Tensor) for item in value):
+        return np.asarray([B.to_numpy(item) for item in value])
+    return B.to_numpy(value)
 
 
 def _text(value: Any) -> str:
@@ -398,6 +440,11 @@ def export_xyz_history(
 
 
 def _json_default(value: Any) -> Any:
+    if isinstance(value, torch.Tensor):
+        value = B.to_numpy(value)
+        if value.ndim == 0:
+            value = value.item()
+            return {"real": value.real, "imag": value.imag} if isinstance(value, complex) else value
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
@@ -457,8 +504,8 @@ class CheckpointManager:
             ],
         }
         (temporary / "checkpoint.json").write_text(json.dumps(metadata, default=_json_default, indent=2, sort_keys=True))
-        arrays: dict[str, Any] = {"amplitudes": state.amplitudes}
-        for index, trajectory in enumerate(state.trajectories):
+        arrays: dict[str, Any] = {"amplitudes": B.to_numpy(state.amplitudes)}
+        for index, trajectory in enumerate(_HostTrajectory(t) for t in state.trajectories):
             for field in ("positions", "momenta", "widths", "masses"):
                 arrays[f"t{index}_{field}"] = getattr(trajectory, field)
             if trajectory.electronic is not None:
@@ -472,7 +519,11 @@ class CheckpointManager:
                 if trajectory.electronic.state_overlaps is not None:
                     arrays[f"t{index}_state_overlaps"] = trajectory.electronic.state_overlaps
         if state.matrices is not None:
-            arrays.update(H=state.matrices.hamiltonian, S=state.matrices.overlap, Sdot=state.matrices.sdot)
+            arrays.update(
+                H=B.to_numpy(state.matrices.hamiltonian),
+                S=B.to_numpy(state.matrices.overlap),
+                Sdot=B.to_numpy(state.matrices.sdot),
+            )
         np.savez_compressed(temporary / "state.npz", **arrays)
         previous = self.root / "previous"
         if previous.exists():

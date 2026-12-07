@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from scipy.linalg import expm
 
+from aims_berry.backend import to_numpy
 from aims_berry.core import MatrixSet, TrajectoryBasisFunction
 from aims_berry.dynamics.gaussian import gaussian_kinetic, gaussian_sdot, overlap_matrix
 from aims_berry.dynamics.quantum import (
@@ -28,12 +29,12 @@ def trajectory(x, p):
 
 def test_gaussian_matrices_are_hermitian_and_metric_positive():
     basis = [trajectory(-0.1, 0.2), trajectory(0.15, -0.1)]
-    overlap = overlap_matrix(basis)
+    overlap = to_numpy(overlap_matrix(basis))
     kinetic = np.array([[gaussian_kinetic(a, b) for b in basis] for a in basis])
     assert np.linalg.norm(overlap - overlap.conj().T) < 1e-12
     assert np.linalg.norm(kinetic - kinetic.conj().T) < 1e-12
     _, _, retained = regularized_metric(overlap, 1e-10)
-    assert np.all(retained > 0)
+    assert np.all(to_numpy(retained) > 0)
 
 
 def test_metric_cayley_conserves_norm_to_acceptance_threshold():
@@ -98,7 +99,7 @@ def test_cayley_reproduces_archived_ethylene_transfer_and_ignores_energy_offset(
     offset = 1000.0
     shifted = MatrixSet(overlap, hamiltonian + offset * overlap, np.zeros((2, 2), complex))
     shifted_result = cayley_step(coefficients, shifted, 10.0)
-    assert np.allclose(np.abs(shifted_result) ** 2, np.abs(propagated) ** 2, atol=1e-12)
+    assert np.allclose(np.abs(to_numpy(shifted_result)) ** 2, np.abs(to_numpy(propagated)) ** 2, atol=1e-12)
 
 
 def test_seed87062_replay_failure_did_not_originate_at_spawn_insertion():
@@ -123,8 +124,8 @@ def test_seed87062_replay_failure_did_not_originate_at_spawn_insertion():
 
     def energy(coefficients, matrices):
         return float(np.real(
-            np.vdot(coefficients, matrices.hamiltonian @ coefficients)
-            / np.vdot(coefficients, matrices.overlap @ coefficients)
+            np.vdot(coefficients, to_numpy(matrices.hamiltonian) @ coefficients)
+            / np.vdot(coefficients, to_numpy(matrices.overlap) @ coefficients)
         ))
 
     assert new_coefficients[1] == 0j
@@ -159,7 +160,7 @@ def test_cayley_uses_full_right_acting_derivative():
     )
     exact = expm(-0.01j * (hamiltonian - 1j * tau)) @ coefficients
     assert not np.allclose(with_tau, without_tau)
-    assert np.allclose(np.abs(with_tau), np.abs(exact), atol=1e-10)
+    assert np.allclose(np.abs(to_numpy(with_tau)), np.abs(exact), atol=1e-10)
     assert abs(metric_norm(with_tau, overlap) - 1.0) < 1e-12
 
 
@@ -197,8 +198,8 @@ def test_adaptive_cayley_repairs_three_tbf_ethylene_failure():
         min_time_step=10.0 / 4096.0,
     )
     assert np.allclose(
-        np.abs(repaired.amplitudes) ** 2,
-        np.abs(reference.amplitudes) ** 2,
+        np.abs(to_numpy(repaired.amplitudes)) ** 2,
+        np.abs(to_numpy(reference.amplitudes)) ** 2,
         atol=1.0e-6,
     )
 
@@ -222,8 +223,8 @@ def test_adaptive_cayley_repairs_three_tbf_ethylene_failure():
         min_time_step=10.0 / 4096.0,
     )
     assert np.allclose(
-        np.abs(shifted.amplitudes) ** 2,
-        np.abs(repaired.amplitudes) ** 2,
+        np.abs(to_numpy(shifted.amplitudes)) ** 2,
+        np.abs(to_numpy(repaired.amplitudes)) ** 2,
         atol=1.0e-12,
     )
 
@@ -251,7 +252,7 @@ def test_gaussian_tau_matches_finite_difference_metric_derivative():
                 item.momenta[0, 0] + sign * epsilon * pdot[0, 0],
             )
             current.append(moved)
-        displaced.append(overlap_matrix(current))
+        displaced.append(to_numpy(overlap_matrix(current)))
     finite_difference = (displaced[1] - displaced[0]) / (2.0 * epsilon)
     assert np.max(np.abs(finite_difference - tau - tau.conj().T)) < 1.0e-9
 

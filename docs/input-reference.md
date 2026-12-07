@@ -37,7 +37,7 @@ Numerical/storage controls include `regularization_threshold`, `overlap_threshol
 `pair_overlap_threshold`, `energy_tolerance`, `quantum_energy_policy`,
 `classical_energy_tolerance`, `adaptive_classical_timestep`,
 `output_every`, `write_readable`, `write_xyz`, `electronic_retries`,
-`checkpoint_keep`, and `run_directory`. `write_readable` defaults to `true` and
+`checkpoint_keep`, `run_directory`, and `device`. `write_readable` defaults to `true` and
 maintains a live `run_directory/readable/` mirror of committed frames. It contains
 coherent state populations, quantum/norm diagnostics, per-TBF absolute and classical
 energies, complex coefficients, Cartesian positions and momenta, projected
@@ -48,6 +48,12 @@ rollback or replay commit, so it never exposes provisional replay frames. Set
 `write_readable false` only when the additional filesystem writes are unwanted.
 Every tabular CSV has a matching space-delimited `.dat` file with a `#` header;
 whitespace-containing text fields are quoted.
+`device` selects where all dynamical tensors live: `cpu` (default), `cuda`, or
+`cuda:N`. Everything is `float64`/`complex128` torch tensors on that device;
+checkpoints and histories store host arrays only, so `aims-berry restart CHECKPOINT
+--device cpu` (or `restart_from_checkpoint(..., device=...)`) resumes a run on a
+different device. Cross-device continuations agree with an uninterrupted run to
+floating-point roundoff, not bitwise.
 `write_xyz true` writes one Angstrom XYZ file per TBF under
 `run_directory/geometries/step-<frame>/` whenever a committed HDF5 frame is
 written; its cadence therefore follows `output_every`. Replay-staged frames are

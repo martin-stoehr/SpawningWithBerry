@@ -3,6 +3,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from aims_berry.backend import to_numpy
 from aims_berry.core import MatrixSet, SimulationState, TrajectoryBasisFunction
 from aims_berry.dynamics.gaussian import gaussian_momentum
 from aims_berry.dynamics.hamiltonian import SaddlePointHamiltonian, npi_time_derivative
@@ -25,15 +26,15 @@ def test_spawn_momentum_is_on_energy_shell():
     adjusted = energy_matched_momentum(momentum, masses, direction, 0.0, 0.4)
     assert adjusted is not None
     before = np.sum(momentum**2 / (2 * masses))
-    after = np.sum(adjusted**2 / (2 * masses)) + 0.4
+    after = np.sum(to_numpy(adjusted)**2 / (2 * masses)) + 0.4
     assert abs(before - after) < 1e-12
 
 
 def test_child_creation_is_same_position_and_deterministically_labeled():
     parent = TrajectoryBasisFunction(np.zeros((1, 3)), np.array([[2.0, 0, 0]]), np.ones((1, 3)), np.full((1, 3), 2.0), 0)
-    candidate = SpawnCandidate(0, 1, 0.2, 3.0, parent.positions.copy(), parent.momenta.copy(), np.array([[1.0, 0, 0]]), np.array([0.0, 0.2]))
+    candidate = SpawnCandidate(0, 1, 0.2, 3.0, parent.positions.clone(), parent.momenta.clone(), np.array([[1.0, 0, 0]]), np.array([0.0, 0.2]))
     child = make_child(candidate, parent)
-    assert child is not None and np.array_equal(child.positions, parent.positions)
+    assert child is not None and np.array_equal(to_numpy(child.positions), to_numpy(parent.positions))
     assert child.label == "00b1" and child.parent_id == parent.identifier
     assert parent.spawn_count == 0
     assert parent.last_spawn_time == -np.inf
@@ -45,14 +46,16 @@ def test_pyspawn_isotropic_child_keeps_direction_and_matches_energy():
         np.full((1, 3), 6.0), np.full((1, 3), 1822.0), 1,
     )
     candidate = SpawnCandidate(
-        0, 0, 2.0, 23.1, parent.positions.copy(), parent.momenta.copy(),
+        0, 0, 2.0, 23.1, parent.positions.clone(), parent.momenta.clone(),
         np.zeros((1, 3)), np.array([-0.5, 0.5]),
     )
     child = make_isotropic_child(candidate, parent)
     assert child is not None
-    assert np.cross(parent.momenta[0], child.momenta[0])[2] == 0.0
-    parent_total = np.sum(parent.momenta**2 / (2 * parent.masses)) + 0.5
-    child_total = np.sum(child.momenta**2 / (2 * child.masses)) - 0.5
+    parent_p, child_p = to_numpy(parent.momenta), to_numpy(child.momenta)
+    masses = to_numpy(parent.masses)
+    assert np.cross(parent_p[0], child_p[0])[2] == 0.0
+    parent_total = np.sum(parent_p**2 / (2 * masses)) + 0.5
+    child_total = np.sum(child_p**2 / (2 * masses)) - 0.5
     assert np.isclose(child_total, parent_total, atol=1.0e-14, rtol=0.0)
 
 
@@ -95,7 +98,7 @@ def test_nac_saddle_point_element_has_derivative_operator_sign():
     calls = []
 
     def centroid(a, b, geometry):
-        calls.append((a.identifier, b.identifier, geometry.copy()))
+        calls.append((a.identifier, b.identifier, geometry.clone()))
         return result
 
     matrices = SaddlePointHamiltonian("nac").build(
@@ -105,10 +108,11 @@ def test_nac_saddle_point_element_has_derivative_operator_sign():
     )
     # PySpawn Eq. (8)/(11) contributes 2D, where
     # D=(1/2M)d.<d/dR>. For p=-i*d/dR, <d/dR>=i<p>.
-    derivative_matrix = 1j * gaussian_momentum(left, right)
-    expected = np.sum(nac[0, 1] * derivative_matrix / right.masses)
-    assert np.allclose(matrices.hamiltonian[0, 1], expected)
-    assert np.allclose(matrices.hamiltonian[1, 0], expected.conjugate())
+    derivative_matrix = 1j * to_numpy(gaussian_momentum(left, right))
+    expected = np.sum(nac[0, 1] * derivative_matrix / to_numpy(right.masses))
+    hamiltonian = to_numpy(matrices.hamiltonian)
+    assert np.allclose(hamiltonian[0, 1], expected)
+    assert np.allclose(hamiltonian[1, 0], expected.conjugate())
     assert len(calls) == 1  # diagonal electronic data are reused from the TBFs
 
 
@@ -161,10 +165,11 @@ def test_npi_electronic_transport_populates_both_ordered_tau_elements():
         [np.zeros((1, 3)), np.zeros((1, 3))],
         0.1,
     )
-    electronic_tau = npi_time_derivative(overlap, 0.1)
-    assert matrices.sdot[0, 1] == pytest.approx(electronic_tau[0, 1])
-    assert matrices.sdot[1, 0] == pytest.approx(electronic_tau[1, 0])
-    effective = matrices.hamiltonian - 1j * matrices.sdot
+    electronic_tau = to_numpy(npi_time_derivative(overlap, 0.1))
+    sdot = to_numpy(matrices.sdot)
+    assert sdot[0, 1] == pytest.approx(electronic_tau[0, 1])
+    assert sdot[1, 0] == pytest.approx(electronic_tau[1, 0])
+    effective = to_numpy(matrices.hamiltonian - 1j * matrices.sdot)
     assert np.max(np.abs(effective - effective.conj().T)) < 1.0e-12
 
 

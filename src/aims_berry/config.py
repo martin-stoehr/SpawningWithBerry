@@ -76,6 +76,7 @@ class SimulationConfig:
     checkpoint_keep: int = 2
     electronic_retries: int = 2
     run_directory: Path = Path("run")
+    device: str = "cpu"
     gaussian_widths: tuple[float, ...] = ()
     nuclear_masses: tuple[float, ...] = ()
     provider_options: tuple[tuple[str, Any], ...] = ()
@@ -142,6 +143,11 @@ class SimulationConfig:
             raise ConfigError("output_every must be positive")
         if self.pair_overlap_threshold < 0 or self.pair_overlap_threshold >= 1:
             raise ConfigError("pair_overlap_threshold must be in [0, 1)")
+        device = str(self.device).lower()
+        if not (device == "cpu" or device == "cuda" or (
+            device.startswith("cuda:") and device[5:].isdigit()
+        )):
+            raise ConfigError("device must be cpu, cuda, or cuda:N")
 
     @property
     def nsteps(self) -> int:
@@ -205,6 +211,7 @@ _SCALAR_TYPES: dict[str, type] = {
     "checkpoint_keep": int,
     "electronic_retries": int,
     "run_directory": Path,
+    "device": str,
 }
 _TIME_KEYS = {
     "time_step", "coupling_time_step", "simulation_time", "min_time_step",

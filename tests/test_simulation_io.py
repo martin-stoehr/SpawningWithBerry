@@ -136,14 +136,14 @@ def test_classical_energy_tolerance_can_be_stricter_than_quantum_gate(tmp_path):
     )
     runner.classical_energy_references[trajectory.identifier] = 0.0
     trajectory.momenta[0, 0] = np.sqrt(
-        2.0 * trajectory.masses[0, 0] * 3.0e-4
+        2.0 * float(trajectory.masses[0, 0]) * 3.0e-4
     )
     with pytest.raises(RuntimeError, match="classical energy violation") as caught:
         runner._check_classical_energies()
     assert "kinetic=" in str(caught.value)
     assert "potential=" in str(caught.value)
     trajectory.momenta[0, 0] = np.sqrt(
-        2.0 * trajectory.masses[0, 0] * (2.0e-4 + 0.5e-8)
+        2.0 * float(trajectory.masses[0, 0]) * (2.0e-4 + 0.5e-8)
     )
     runner._check_classical_energies()
     runner.close()
@@ -166,7 +166,7 @@ def test_classical_energy_record_policy_logs_and_continues(tmp_path):
     )
     runner.classical_energy_references[trajectory.identifier] = 0.0
     trajectory.momenta[0, 0] = np.sqrt(
-        2.0 * trajectory.masses[0, 0] * 3.0e-4
+        2.0 * float(trajectory.masses[0, 0]) * 3.0e-4
     )
     runner._check_classical_energies()
     runner._check_classical_energies()
@@ -269,7 +269,7 @@ def test_quantum_energy_policy_records_or_rejects_without_changing_amplitudes(tm
     runner = SimulationRunner(base, CallableProvider(flat_provider))
     runner.state.matrices = MatrixSet(np.eye(1), np.zeros((1, 1)), np.zeros((1, 1)))
     runner._check_quantum_energy()
-    before = runner.state.amplitudes.copy()
+    before = runner.state.amplitudes.clone()
     runner.state.matrices = MatrixSet(
         np.eye(1), np.asarray([[2.0e-3]]), np.zeros((1, 1))
     )
@@ -1020,9 +1020,9 @@ def test_deferred_replay_candidate_blocks_duplicate_window(tmp_path):
     )
     runner.deferred_spawns.append(
         SpawnCandidate(
-            0, 0, 0.02, 0.0, trajectory.positions.copy(),
-            trajectory.momenta.copy(), nacs[1, 0].copy(),
-            trajectory.electronic.energies.copy(),
+            0, 0, 0.02, 0.0, trajectory.positions.clone(),
+            trajectory.momenta.clone(), nacs[1, 0].copy(),
+            trajectory.electronic.energies.clone(),
             parent_id=trajectory.identifier,
         )
     )
@@ -1090,7 +1090,7 @@ def test_entry_overlap_rejects_back_spawn_without_mutating_parent(tmp_path):
     runner._capture_spawn_snapshot((parent.identifier, 1))
     existing.positions[0, 0] = 10.0
     candidate = SpawnCandidate(
-        0, 1, 0.2, 0.0, parent.positions.copy(), parent.momenta.copy(),
+        0, 1, 0.2, 0.0, parent.positions.clone(), parent.momenta.clone(),
         np.array([[1.0, 0.0, 0.0]]), np.array([0.0, 0.0]),
         entry_time=0.0, parent_id=parent.identifier,
     )
