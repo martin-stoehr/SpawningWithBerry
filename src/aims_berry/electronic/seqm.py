@@ -313,6 +313,10 @@ class SeqmProvider(BaseProvider):
         if self.warm_start_density:
             available = [p["density"] for p in previous if p is not None and "density" in p]
             if available:
+                # PySEQM takes one guess tensor for the whole batch; members without
+                # a density of their own borrow another member's.  This makes the SCF
+                # start (not the converged answer) batch dependent, one reason the
+                # option is off by default.
                 filler = available[0]
                 density_guess = torch.stack([
                     (p["density"] if p is not None and "density" in p else filler).to(device)
