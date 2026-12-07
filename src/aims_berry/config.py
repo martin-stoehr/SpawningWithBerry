@@ -66,8 +66,8 @@ class SimulationConfig:
     quantum_energy_policy: Literal["record", "error"] = "record"
     classical_energy_policy: Literal["record", "error"] = "error"
     adaptive_classical_timestep: bool = True
-    nuclear_substepping: Literal["global", "tbf"] = "global"
-    tbf_phase: Literal["frozen", "lagrangian"] = "frozen"
+    nuclear_substepping: Literal["global", "tbf"] = "tbf"
+    tbf_phase: Literal["frozen", "lagrangian"] = "lagrangian"
     classical_energy_tolerance: float | None = None
     classical_energy_numerical_margin: float = 0.0
     norm_tolerance: float = 1.0e-6
@@ -323,8 +323,13 @@ def load_config(path: str | Path) -> SimulationConfig:
     return SimulationConfig(**raw)
 
 
+# Serialized configs (checkpoints, histories) written before these keywords existed
+# ran with these values; keep them so that restarts continue exactly as started.
+_LEGACY_DEFAULTS = {"tbf_phase": "frozen", "nuclear_substepping": "global"}
+
+
 def config_from_dict(data: dict[str, Any]) -> SimulationConfig:
-    values = dict(data)
+    values = {**_LEGACY_DEFAULTS, **dict(data)}
     for key in ("geometry", "momenta", "hessian", "run_directory", "source"):
         if values.get(key) is not None:
             values[key] = Path(values[key])

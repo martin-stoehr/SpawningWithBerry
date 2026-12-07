@@ -188,6 +188,7 @@ def test_classical_energy_violation_retries_velocity_verlet_transactionally(tmp_
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nadaptive classical step\nH 1 0 0\n")
     config = SimulationConfig(
+        nuclear_substepping="global",  # exercises whole-step refinement
         provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
         initial_state=0, time_step=1.0, minimum_nuclear_time_step=0.25,
         simulation_time=1.0, electronic_method="custom",
@@ -237,6 +238,7 @@ def test_classical_energy_adaptation_stops_with_diagnostic_at_floor(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nadaptive floor\nH 1 0 0\n")
     config = SimulationConfig(
+        nuclear_substepping="global",  # exercises whole-step refinement
         provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
         initial_state=0, time_step=1.0, minimum_nuclear_time_step=0.5,
         simulation_time=1.0, electronic_method="custom",
@@ -752,6 +754,7 @@ def test_endpoint_energy_gradient_rejection_refines_complete_nuclear_interval(tm
         )
 
     config = SimulationConfig(
+        nuclear_substepping="global",  # exercises whole-step refinement
         provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
         initial_state=0, time_step=20.0, coupling_time_step=5.0,
         minimum_nuclear_time_step=0.625, simulation_time=20.0,

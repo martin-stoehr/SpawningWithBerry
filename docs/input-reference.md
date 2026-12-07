@@ -59,11 +59,11 @@ floating-point roundoff, not bitwise.
 written; its cadence therefore follows `output_every`. Replay-staged frames are
 not exported.
 `tbf_phase` sets the phase gamma of each frozen Gaussian
-`g = prod (2a/pi)^(1/4) exp(-a(x-R)^2 + ip(x-R) + i gamma/ndof)`. `frozen` (default)
-keeps gamma fixed, so each TBF's kinetic and potential energy stays in the diagonal
+`g = prod (2a/pi)^(1/4) exp(-a(x-R)^2 + ip(x-R) + i gamma/ndof)`. `frozen` keeps gamma
+fixed, so each TBF's kinetic and potential energy stays in the diagonal
 of `H - i tau`; after spawning the TBFs then rotate against each other at rates set by
 their energy differences, and the coefficient propagator needs many substeps.
-`lagrangian` integrates `gamma_dot = sum p^2/2m - E_state - sum a/2m`
+`lagrangian` (default) integrates `gamma_dot = sum p^2/2m - E_state - sum a/2m`
 (trapezoidal, along every velocity-Verlet step and substep). This cancels the diagonal
 of `H - i tau` exactly at every endpoint; amplitudes then change only through
 couplings, and the coefficient propagator needs one to two orders of magnitude fewer
@@ -74,13 +74,12 @@ restores them at every substep from a cubic Hermite `gamma(t)`, and removes
 `Re<H - i tau>` rather than `<H>` as the global energy reference. Both choices represent
 the same wavefunction and give the same results to the coefficient tolerance
 (ethylene and PySpawn-cone populations agree to 2e-6). Spawned children inherit their
-parent's phase. `frozen` remains the default so that existing runs and checkpoints
-continue unchanged; `lagrangian` is recommended for new runs. The `rk45` integrator
-does not use the phase-aware interpolation.
+parent's phase. Checkpoints written before `tbf_phase` and `nuclear_substepping`
+existed restart with their original behaviour (`frozen`, `global`).
 `nuclear_substepping` chooses how a rejected velocity-Verlet step is refined.
-`global` (default) restores the whole outer step and retries every TBF and the
-quantum step at half the nuclear step, as described below. `tbf` keeps the outer
-step: every TBF that fails a refinable electronic continuity check or the
+`global` restores the whole outer step and retries every TBF and the
+quantum step at half the nuclear step, as described below. `tbf` (default) keeps the
+outer step: every TBF that fails a refinable electronic continuity check or the
 classical-energy gate halves only its own substep (down to
 `minimum_nuclear_time_step`) and retries from its last accepted point, while all
 TBFs still short of the outer endpoint are evaluated together in one batched

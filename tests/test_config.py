@@ -170,3 +170,16 @@ def test_ethylene_protocol_manifest_matches_production_controls():
     assert manifest["deliberate_deviations"][
         "classical_energy_numerical_margin_hartree"
     ] == config.classical_energy_numerical_margin
+
+
+def test_new_defaults_and_legacy_checkpoint_configs(tmp_path):
+    from aims_berry.config import SimulationConfig, config_from_dict
+    xyz = tmp_path / "h.xyz"
+    xyz.write_text("1\nh\nH 0 0 0\n")
+    config = SimulationConfig(provider="custom", geometry=xyz, electronic_method="custom")
+    assert (config.tbf_phase, config.nuclear_substepping) == ("lagrangian", "tbf")
+    assert config_from_dict(config.to_dict()) == config
+    legacy = config.to_dict()
+    del legacy["tbf_phase"], legacy["nuclear_substepping"]
+    restored = config_from_dict(legacy)
+    assert (restored.tbf_phase, restored.nuclear_substepping) == ("frozen", "global")
