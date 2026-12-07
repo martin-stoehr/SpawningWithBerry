@@ -460,6 +460,7 @@ def rk45_step(
     threshold: float = 1.0e-8,
     end_matrices: MatrixSet | None = None,
     energy_reference: str = "hamiltonian",
+    phases: GaussianPhases | None = None,
 ) -> torch.Tensor:
     """Propagate with the frozen midpoint generator ``-i S^{-1} (H - E_ref S - i tau)``.
 
@@ -467,7 +468,22 @@ def rk45_step(
     exponential; this replaces the former adaptive Runge--Kutta (RK45) quadrature of
     the same linear ODE (``rtol=1e-9``) with its exact solution.
     """
-    midpoint = _midpoint(matrices, end_matrices)
+    if phases is not None and end_matrices is not None:
+        # Average the phase-free matrices, then attach the midpoint phases.
+        s0, h0, t0 = _to_frozen_gauge(matrices, phases.start, phases.start_rate)
+        s1, h1, t1 = _to_frozen_gauge(end_matrices, phases.end, phases.end_rate)
+        half = torch.tensor([0.5], dtype=B.REAL, device=s0.device)
+        gamma, rate = phases.at(half, dt)
+        phi = torch.exp(1j * gamma[0])
+        rotate = phi.conj()[:, None] * phi[None, :]
+        overlap = 0.5 * (s0 + s1)
+        midpoint = MatrixSet(
+            overlap * rotate,
+            0.5 * (h0 + h1) * rotate,
+            (0.5 * (t0 + t1) + 1j * overlap * rate[0][None, :]) * rotate,
+        )
+    else:
+        midpoint = _midpoint(matrices, end_matrices)
     coefficients = B.cplx(amplitudes, device=midpoint.overlap.device)
     energy_reference = _energy_reference(coefficients, midpoint, energy_reference)
     _, s_minus_half, _ = regularized_metric(midpoint.overlap, threshold)

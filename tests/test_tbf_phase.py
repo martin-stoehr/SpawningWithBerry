@@ -107,3 +107,24 @@ def test_phase_aware_lagrangian_propagation_matches_frozen_propagation():
     frozen_at_tolerance = adaptive_cayley_step(c0, start_f, end_f, dt, convergence_tolerance=1e-6,
                                                min_time_step=dt / 2**16)
     assert moving.substeps <= frozen_at_tolerance.substeps
+
+
+def test_rk45_midpoint_generator_is_phase_aware():
+    from aims_berry.core import MatrixSet
+    from aims_berry.dynamics.quantum import GaussianPhases, rk45_step
+
+    overlap = np.eye(2, dtype=complex)
+    frozen = MatrixSet(overlap, np.array([[-11.0, 1e-3], [1e-3, -11.3]], complex), np.zeros((2, 2), complex))
+    dt, rates = 0.5, np.array([11.0, 11.3])
+    gamma0 = np.array([0.2, -0.4]); gamma1 = gamma0 + dt * rates
+    def lagrangian(gamma):
+        phi = np.exp(1j * gamma); rotate = phi.conj()[:, None] * phi[None, :]
+        return MatrixSet(overlap, B.to_numpy(frozen.hamiltonian) * rotate, 1j * overlap * rates[None, :] * rotate)
+    c0 = np.array([0.8, 0.6], complex)
+    reference = B.to_numpy(rk45_step(c0, frozen, dt, end_matrices=frozen))
+    moving = rk45_step(np.exp(-1j * gamma0) * c0, lagrangian(gamma0), dt, end_matrices=lagrangian(gamma1),
+                       energy_reference="effective",
+                       phases=GaussianPhases(*(B.real(v) for v in (gamma0, gamma1, rates, rates))))
+    back = np.exp(1j * gamma1) * B.to_numpy(moving)
+    assert abs(abs(np.vdot(reference, back)) - 1.0) < 1e-8
+    assert np.allclose(np.abs(back), np.abs(reference), atol=1e-8)

@@ -1,6 +1,6 @@
 # Ethylene OM3/CASCI(2,2) on S1 through the batched PySEQM provider.
 provider seqm
-geometry ethylene.xyz
+geometry ethylene_om3_casci.xyz
 geometry_units angstrom
 
 num_states 3
@@ -16,7 +16,7 @@ tbf_phase lagrangian
 simulation_time 400 au
 random_seed 87062
 initial_condition wigner
-hessian ethylene_mp2_631gstar_hessian.txt
+hessian ethylene_om3_casci_hessian.txt
 temperature 0
 
 electronic_method casci

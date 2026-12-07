@@ -1,0 +1,61 @@
+# Production-length (250 fs) ethylene OM3 FOMO-CASCI(2,2) AIMS, one ensemble member.
+# Same protocol as ../ethylene_pyscf/production.in with the batched PySEQM provider.
+provider seqm
+geometry ethylene_om3_casci.xyz
+geometry_units angstrom
+
+num_states 3
+initial_state 1
+time_step 20 au
+coupling_time_step 5 au
+min_time_step 0.001220703125 au
+minimum_nuclear_time_step 0.625 au
+# Refine only the TBF whose step is rejected; batched TBFs keep their steps.
+nuclear_substepping tbf
+# Carry each TBF's own energy in its Gaussian phase (non-stiff amplitudes).
+tbf_phase lagrangian
+simulation_time 10335 au
+random_seed 87062
+initial_condition wigner
+hessian ethylene_om3_casci_hessian.txt
+temperature 0
+
+electronic_method casci
+provider_option method OM3
+provider_option active_mo_indices homo:lumo
+# FOMO-CASCI: Gaussian-broadened (erfc) occupations with Granucci's width
+# w = 0.1 Eh, i.e. seqm occ_kT = sqrt(2) w = 3.85 eV.  Plain RHF-CASCI(2,2) jumps
+# where the (pi)^2 and (pi*)^2 RHF solutions cross near the twisted geometry.
+provider_option fomo_kT 3.85
+provider_option scf_eps 1e-10
+# Damped mixing stays on the lowest RHF solution of twisted ethylene; the default
+# accelerated converger (4) can land on a higher SCF solution there.
+provider_option scf_converger 0 0.2
+# Start every SCF from the atomic guess: a density carried over from the previous
+# step can trap the SCF on a metastable branch that later disappears (a jump).
+provider_option warm_start_density false
+provider_option ci_root_overlap_min 0.7
+provider_option energy_gradient_consistency_tolerance 0.0001
+provider_option continuity_policy error
+
+coupling_mode nac
+spawn_metric projected
+spawn_threshold 0.007853981633974483
+population_to_spawn 0.001
+spawn_overlap_max 0.6
+max_trajectories 32
+max_energy_gap 0.0220495934
+nac_gap_threshold 0.0220495934
+pair_overlap_threshold 0.001
+overlap_threshold 0.0001
+regularization_threshold 0.0001
+energy_tolerance 0.005
+quantum_energy_policy record
+classical_energy_policy record
+classical_energy_tolerance 0.005
+classical_energy_numerical_margin 0.00000001
+device cpu
+run_directory run-production
+
+observable bond cc_distance 0 1
+observable dihedral torsion_1 2 0 1 4

@@ -2136,6 +2136,7 @@ class SimulationRunner:
                         self.config.regularization_threshold,
                         end_matrices,
                         energy_reference=self._energy_reference_mode(),
+                        phases=phases,
                     )
                     after = metric_norm(propagated, end_matrices.overlap)
                     if abs(after - before) > min(self.config.norm_tolerance, 1.0e-10):

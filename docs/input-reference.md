@@ -75,7 +75,8 @@ restores them at every substep from a cubic Hermite `gamma(t)`, and removes
 the same wavefunction and give the same results to the coefficient tolerance
 (ethylene and PySpawn-cone populations agree to 2e-6). Spawned children inherit their
 parent's phase. Checkpoints written before `tbf_phase` and `nuclear_substepping`
-existed restart with their original behaviour (`frozen`, `global`).
+existed restart with their original behaviour (`frozen`, `global`). The `rk45`
+integrator forms its constant midpoint generator the same phase-aware way.
 `nuclear_substepping` chooses how a rejected velocity-Verlet step is refined.
 `global` restores the whole outer step and retries every TBF and the
 quantum step at half the nuclear step, as described below. `tbf` (default) keeps the
