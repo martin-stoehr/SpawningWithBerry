@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from aims_berry import backend as B
 from aims_berry import load_config
 from aims_berry.electronic.base import (
     ElectronicProperties,
@@ -110,7 +111,7 @@ def test_ethylene_continuation_enters_casscf_without_repeating_rhf():
     assert second.metadata["scf_initialization"] == "casscf_transport"
     assert second.metadata["timings"]["scf_seconds"] == 0.0
     assert second.metadata["timings"]["orbital_transport_seconds"] > 0.0
-    assert np.all(np.isfinite(second.energies))
+    assert np.all(np.isfinite(B.to_numpy(second.energies)))
 
 
 @pytest.mark.skipif(importlib.util.find_spec("pyscf") is None, reason="PySCF optional dependency is not installed")
