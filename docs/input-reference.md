@@ -58,6 +58,17 @@ floating-point roundoff, not bitwise.
 `run_directory/geometries/step-<frame>/` whenever a committed HDF5 frame is
 written; its cadence therefore follows `output_every`. Replay-staged frames are
 not exported.
+`nuclear_substepping` chooses how a rejected velocity-Verlet step is refined.
+`global` (default) restores the whole outer step and retries every TBF and the
+quantum step at half the nuclear step, as described below. `tbf` keeps the outer
+step: every TBF that fails a refinable electronic continuity check or the
+classical-energy gate halves only its own substep (down to
+`minimum_nuclear_time_step`) and retries from its last accepted point, while all
+TBFs still short of the outer endpoint are evaluated together in one batched
+electronic call per pass. Centroids, coupling-region entry, and the quantum step
+remain synchronized at the outer step (their failures still refine globally). Each
+per-TBF refinement is logged as a `tbf_step_refinement` event. Without failures both
+modes give identical results.
 `classical_energy_tolerance` optionally imposes a per-TBF energy-drift gate; when
 omitted it inherits `energy_tolerance`. With the default
 `adaptive_classical_timestep true` and `classical_energy_policy error`, a rejected

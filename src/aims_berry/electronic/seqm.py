@@ -131,7 +131,23 @@ class SeqmProvider(BaseProvider):
         # the active orbitals are the canonical MOs that best overlap this TBF's
         # previous active space, so near-degenerate orbital reordering cannot swap
         # the active space (and the surface) between steps.
-        self.state_tracking = bool(self.options.get("state_tracking", True))
+        # FOMO-CASCI (Granucci): fractional, Gaussian-broadened (erfc) occupations of
+        # the active orbitals in the SCF.  It removes the RHF branch switching of
+        # strongly twisted double bonds, where (pi)^2 and (pi*)^2 closed shells cross
+        # and plain RHF-CASCI surfaces jump.  ``fomo_kT`` is the width in eV.
+        fomo = self.options.get("fomo_kT")
+        self.fomo_kT = None if fomo in (None, False, "none") else float(fomo)
+        if self.fomo_kT is not None and self.excited_method != "casci":
+            raise ElectronicStructureError("fomo_kT applies to CASCI only", retryable=False)
+        # PySEQM does not combine FOMO with active-space tracking (the index-based
+        # smearing window and a tracked active space can drift apart).
+        self.state_tracking = bool(
+            self.options.get("state_tracking", self.fomo_kT is None)
+        )
+        if self.state_tracking and self.fomo_kT is not None:
+            raise ElectronicStructureError(
+                "seqm state_tracking is not supported together with fomo_kT", retryable=False
+            )
         seqm, ElectronicStructure, *_ = _imports()
         parameters: dict[str, Any] = {
             "method": method,
@@ -145,6 +161,10 @@ class SeqmProvider(BaseProvider):
         }
         if self.excited_method == "casci":
             parameters["scf_backward"] = int(self.options.get("scf_backward", 1))
+            if self.fomo_kT is not None:
+                parameters["occ_mode"] = 2
+                parameters["occ_kT"] = self.fomo_kT
+                parameters["smearing"] = str(self.options.get("fomo_smearing", "erfc"))
             parameters["casci_info"] = {
                 "n_states": self.num_states,
                 "mult_target": self.mult_target,
@@ -412,6 +432,10 @@ class SeqmProvider(BaseProvider):
         # handled per TBF from ``request.previous``.
         if hasattr(engine.conservative_force, "_nac_phase_ref"):
             engine.conservative_force._nac_phase_ref = None
+        if self.fomo_kT is not None:
+            # PySEQM caches the per-molecule FOMO window on first use; batches
+            # change size, so let it re-derive the window from the active space.
+            engine.conservative_force.energy.hamiltonian.smearing_idx = torch.tensor([False])
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*nac_pairs.*")
             result = engine.compute(
@@ -482,10 +506,17 @@ class SeqmProvider(BaseProvider):
                 continuity_warnings.append(warning)
         wavefunction = _phase_wavefunction(wavefunction, phases)
 
+        # Report exactly the requested gradients.  A batch computes the union of all
+        # members' gradient states; exposing the extras would make the result (and
+        # the continuity gate below) depend on which other TBFs share the batch.
         gradient_mask = None
-        if gradients is not None:
+        if gradients is not None and ElectronicProperties.GRADIENTS in request.properties:
+            requested_states = list(request.gradient_states or request.states)
             gradient_mask = torch.zeros(nstate, dtype=torch.bool, device=energies.device)
-            gradient_mask[gradient_states] = True
+            gradient_mask[requested_states] = True
+            gradients = torch.where(gradient_mask[:, None, None], gradients, float("nan"))
+        else:
+            gradients = None
 
         nacs = nac_mask = None
         evaluated_pairs: list[list[int]] = []
@@ -574,7 +605,10 @@ class SeqmProvider(BaseProvider):
                 "energy_gradient_residuals": residuals,
                 "continuity_policy": self.continuity_policy,
                 "continuity_warnings": continuity_warnings,
-                "evaluated_gradient_states": list(gradient_states),
+                "evaluated_gradient_states": (
+                    [] if gradient_mask is None
+                    else torch.nonzero(gradient_mask).flatten().tolist()
+                ),
                 "tracked_state_order": state_order,
                 "evaluated_nac_pairs": evaluated_pairs,
                 "screened_nac_pairs": screened_pairs,

@@ -73,6 +73,27 @@ def test_gradients_match_energy_differences_in_atomic_units(provider):
     assert bool(result.nac_mask[0, 1]) and bool(result.nac_mask[1, 2])
 
 
+def test_fomo_gradients_match_energy_differences_and_batch_sizes_may_change():
+    fomo = SeqmProvider(num_states=3, scf_eps=1e-12, options={"fomo_kT": 0.5})
+    assert not fomo.state_tracking
+    geometry = _distorted(seed=8)
+    result = fomo.evaluate_batch([_request(geometry), _request(_distorted(seed=9))])[0]
+    step = 1e-4 * BOHR_PER_ANGSTROM
+    displaced = []
+    for atom in range(6):
+        for axis in range(3):
+            for sign in (1.0, -1.0):
+                point = geometry.copy()
+                point[atom, axis] += sign * step
+                displaced.append(_request(point, gradients=False))
+    energies = B.to_numpy(torch.stack([v.energies for v in fomo.evaluate_batch(displaced)]))
+    finite = (energies.reshape(6, 3, 2, 3)[:, :, 0] - energies.reshape(6, 3, 2, 3)[:, :, 1]) / (2 * step)
+    analytic = B.to_numpy(result.gradients)
+    for state in range(3):
+        error = np.max(np.abs(analytic[state] - finite[..., state]))
+        assert error < 1e-4 * np.max(np.abs(analytic[state]))
+
+
 def test_batch_matches_single_and_atom_order_is_restored(provider):
     geometries = [_distorted(seed) for seed in (2, 3, 4)]
     batched = provider.evaluate_batch([_request(g) for g in geometries])
@@ -119,6 +140,22 @@ def test_checkpoint_round_trip_restores_referenced_wavefunctions(provider, tmp_p
         _request(_distorted(seed=6) + 1e-3, previous=WavefunctionState(identifier))
     )
     assert continued.metadata["ci_root_diagonal_overlaps"] is not None
+
+
+def test_batch_members_report_only_their_requested_gradients(provider):
+    def single_state(geometry, state):
+        request = _request(geometry, active=state)
+        return ElectronicStructureRequest(**{
+            **{field: getattr(request, field) for field in request.__dataclass_fields__},
+            "gradient_states": (state,),
+        })
+
+    geometry = _distorted(seed=10)
+    on_s0, on_s1 = provider.evaluate_batch([single_state(geometry, 0), single_state(geometry, 1)])
+    alone = provider.evaluate(single_state(geometry, 1))
+    assert on_s0.gradient_mask.tolist() == [True, False, False]
+    assert on_s1.gradient_mask.tolist() == [False, True, False]
+    assert torch.allclose(on_s1.gradients[1], alone.gradients[1], atol=1e-9, rtol=0)
 
 
 def test_screened_pairs_are_masked(provider):

@@ -12,7 +12,7 @@ import os
 import resource
 import threading
 import time as walltime
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +22,13 @@ import torch
 from . import backend as B
 from .config import SimulationConfig, config_from_dict
 from .core import MatrixSet, SimulationState, TrajectoryBasisFunction
-from .dynamics.classical import berry_boris_step, velocity_verlet
+from .dynamics.classical import berry_boris_step, verlet_drift, verlet_kick
 from .dynamics.hamiltonian import (
     BerryExactHamiltonian,
     SaddlePointHamiltonian,
     npi_time_derivative,
 )
-from .dynamics.gaussian import gaussian_overlap
+from .dynamics.gaussian import pair_centroid
 from .dynamics.quantum import (
     QuantumPropagationError,
     adaptive_cayley_step,
@@ -533,109 +533,175 @@ class SimulationRunner:
             geometry, active_state, time, previous, gradients=gradients,
             gradient_states=gradient_states, nac_pairs=nac_pairs,
         )
-        last_error: BaseException | None = None
-        for _attempt in range(self.config.electronic_retries + 1):
+        return self._evaluate_requests([request])[0]
+
+    def _dispatch(self, requests: list[ElectronicStructureRequest]) -> list[Any]:
+        """Run requests on the provider; failures are returned in place."""
+        if self.electronic_pool is not None:
+            futures = [self.electronic_pool.submit(_worker_evaluate, r) for r in requests]
+            outputs: list[Any] = []
+            for future in futures:
+                try:
+                    outputs.append(future.result())
+                except ElectronicStructureError as exc:
+                    outputs.append(exc)
+            return outputs
+        batch = getattr(self.provider, "evaluate_batch", None)
+        if callable(batch):
+            return batch(requests, return_exceptions=True)
+        outputs = []
+        for request in requests:
             try:
-                call_started = walltime.perf_counter()
-                result = (
-                    self.provider.evaluate(request)
-                    if self.electronic_pool is None
-                    else self.electronic_pool.submit(_worker_evaluate, request).result()
-                ).validate(request)
-                with self.metrics_lock:
-                    timings = result.metadata.get("timings", {})
-                    self.runtime_metrics["electronic_calls"] += 1
-                    self.runtime_metrics["electronic_seconds"] += (
-                        walltime.perf_counter() - call_started
-                    )
-                    call_kind = (
-                        "tbf_electronic_calls"
-                        if ElectronicProperties.GRADIENTS in request.properties
-                        else "centroid_electronic_calls"
-                    )
-                    self.runtime_metrics[call_kind] += 1
-                    for timing_name in ("scf_seconds", "casscf_seconds"):
-                        self.runtime_metrics[timing_name] += float(
-                            timings.get(timing_name, 0.0)
-                        )
-                    for timing_name in ("gradient_seconds", "nac_seconds"):
-                        values = timings.get(timing_name, {})
-                        self.runtime_metrics[timing_name] += float(
-                            sum(values.values()) if isinstance(values, dict) else values
-                        )
-                    self.runtime_metrics["gradient_evaluations"] += float(
-                        int(torch.count_nonzero(result.gradient_mask))
-                        if result.gradient_mask is not None else 0
-                    )
-                    self.runtime_metrics["nac_evaluations"] += float(
-                        len(result.metadata.get("evaluated_nac_pairs", ()))
-                    )
-                    self.runtime_metrics["nac_pairs_screened_by_gap"] += float(
-                        len(result.metadata.get("screened_nac_pairs", ()))
-                    )
-                adopt = getattr(self.provider, "adopt_wavefunction", None)
-                if callable(adopt):
-                    adopt(result.wavefunction)
-                warnings = result.metadata.get("continuity_warnings", ())
-                if warnings:
-                    with self.metrics_lock:
-                        for warning in warnings:
-                            warning_payload = copy.deepcopy(warning)
-                            warning_kind = warning_payload.pop("kind", "unknown")
-                            self.state.events.append({
-                                "kind": "electronic_continuity_warning",
-                                "continuity_kind": warning_kind,
-                                "time": float(time),
-                                "active_state": int(active_state),
-                                "request_kind": (
-                                    "tbf" if gradients else "centroid"
-                                ),
-                                **warning_payload,
-                            })
-                if result.state_overlaps is not None:
-                    if self._coupling_mode() == "npi":
-                        # A provider-certified NPI overlap is the physical
-                        # finite-step electronic transport.  Polar-aligning the
-                        # complete manifold here would turn a unitary overlap
-                        # into the identity and erase the time-derivative
-                        # coupling.  Root assignment and phase continuity are
-                        # therefore the provider's responsibility in NPI mode.
-                        result.metadata["gauge_transport"] = "provider_certified_npi"
-                    else:
-                        transform = self.gauge_tracker.align(result.state_overlaps)
-                        order = transform.permutation
-                        result.energies = result.energies[order]
-                        if result.gradients is not None:
-                            result.gradients = result.gradients[order]
-                            result.gradient_mask = result.gradient_mask[order]
-                        if result.nacs is not None:
-                            reordered = result.nacs[order][:, order]
-                            result.nacs = transform_nacs(reordered, transform.unitary)
-                            result.nac_mask = result.nac_mask[order][:, order]
-                        result.state_overlaps = transform.aligned_overlap
-                        result.metadata["gauge_permutation"] = order.tolist()
-                        result.metadata["gauge_unitary"] = transform.unitary
-                        result.validate(request)
-                return result
+                outputs.append(self.provider.evaluate(request))
             except ElectronicStructureError as exc:
-                last_error = exc
-                if not exc.retryable:
-                    raise
-        assert last_error is not None
-        raise last_error
+                outputs.append(exc)
+        return outputs
+
+    def _evaluate_requests(
+        self,
+        requests: list[ElectronicStructureRequest],
+        *,
+        tolerate=None,
+    ) -> list[ElectronicStructureResult | ElectronicStructureError]:
+        """Evaluate requests in one provider batch and post-process each result.
+
+        Results keep request order.  Retryable failures are re-dispatched (as a
+        smaller batch) up to ``electronic_retries`` times; the first non-retryable
+        failure, in request order, is raised after earlier results were processed,
+        matching sequential evaluation.  Failures accepted by ``tolerate`` are
+        returned in their slot instead (used by per-TBF step refinement).
+        """
+        results: list[ElectronicStructureResult | None] = [None] * len(requests)
+        pending = list(range(len(requests)))
+        attempt = 0
+        while pending:
+            started = walltime.perf_counter()
+            outputs = self._dispatch([requests[index] for index in pending])
+            share = (walltime.perf_counter() - started) / max(len(pending), 1)
+            retry: list[int] = []
+            for index, output in zip(pending, outputs):
+                if isinstance(output, ElectronicStructureError):
+                    if output.retryable and attempt < self.config.electronic_retries:
+                        retry.append(index)
+                        continue
+                    if tolerate is not None and tolerate(output):
+                        results[index] = output
+                        continue
+                    raise output
+                if isinstance(output, BaseException):
+                    raise output
+                results[index] = self._postprocess_result(requests[index], output, share)
+            pending = retry
+            attempt += 1
+        return results  # type: ignore[return-value]
+
+    def _postprocess_result(
+        self,
+        request: ElectronicStructureRequest,
+        result: ElectronicStructureResult,
+        seconds: float,
+    ) -> ElectronicStructureResult:
+        gradients = ElectronicProperties.GRADIENTS in request.properties
+        result = result.validate(request)
+        with self.metrics_lock:
+            timings = result.metadata.get("timings", {})
+            self.runtime_metrics["electronic_calls"] += 1
+            self.runtime_metrics["electronic_seconds"] += seconds
+            call_kind = "tbf_electronic_calls" if gradients else "centroid_electronic_calls"
+            self.runtime_metrics[call_kind] += 1
+            for timing_name in ("scf_seconds", "casscf_seconds"):
+                self.runtime_metrics[timing_name] += float(timings.get(timing_name, 0.0))
+            for timing_name in ("gradient_seconds", "nac_seconds"):
+                values = timings.get(timing_name, {})
+                self.runtime_metrics[timing_name] += float(
+                    sum(values.values()) if isinstance(values, dict) else values
+                )
+            self.runtime_metrics["gradient_evaluations"] += float(
+                int(torch.count_nonzero(result.gradient_mask))
+                if result.gradient_mask is not None else 0
+            )
+            self.runtime_metrics["nac_evaluations"] += float(
+                len(result.metadata.get("evaluated_nac_pairs", ()))
+            )
+            self.runtime_metrics["nac_pairs_screened_by_gap"] += float(
+                len(result.metadata.get("screened_nac_pairs", ()))
+            )
+        adopt = getattr(self.provider, "adopt_wavefunction", None)
+        if callable(adopt):
+            adopt(result.wavefunction)
+        warnings = result.metadata.get("continuity_warnings", ())
+        if warnings:
+            with self.metrics_lock:
+                for warning in warnings:
+                    warning_payload = copy.deepcopy(warning)
+                    warning_kind = warning_payload.pop("kind", "unknown")
+                    self.state.events.append({
+                        "kind": "electronic_continuity_warning",
+                        "continuity_kind": warning_kind,
+                        "time": float(request.time),
+                        "active_state": int(request.active_state),
+                        "request_kind": (
+                            "tbf" if gradients else "centroid"
+                        ),
+                        **warning_payload,
+                    })
+        if result.state_overlaps is not None:
+            if self._coupling_mode() == "npi":
+                # A provider-certified NPI overlap is the physical
+                # finite-step electronic transport.  Polar-aligning the
+                # complete manifold here would turn a unitary overlap
+                # into the identity and erase the time-derivative
+                # coupling.  Root assignment and phase continuity are
+                # therefore the provider's responsibility in NPI mode.
+                result.metadata["gauge_transport"] = "provider_certified_npi"
+            else:
+                transform = self.gauge_tracker.align(result.state_overlaps)
+                order = transform.permutation
+                result.energies = result.energies[order]
+                if result.gradients is not None:
+                    result.gradients = result.gradients[order]
+                    result.gradient_mask = result.gradient_mask[order]
+                if result.nacs is not None:
+                    reordered = result.nacs[order][:, order]
+                    result.nacs = transform_nacs(reordered, transform.unitary)
+                    result.nac_mask = result.nac_mask[order][:, order]
+                result.state_overlaps = transform.aligned_overlap
+                result.metadata["gauge_permutation"] = order.tolist()
+                result.metadata["gauge_unitary"] = transform.unitary
+                result.validate(request)
+        return result
+
+    def _trajectory_request(
+        self, trajectory: TrajectoryBasisFunction, geometry: torch.Tensor | None = None,
+        time: float | None = None,
+    ) -> ElectronicStructureRequest:
+        return self._request(
+            trajectory.positions if geometry is None else geometry,
+            trajectory.state,
+            trajectory.time if time is None else time,
+            trajectory.previous_wavefunction,
+            gradient_states=(trajectory.state,),
+            nac_pairs=self._trajectory_nac_pairs(trajectory.state),
+        )
+
+    def _evaluate_trajectories(self, indices: list[int]) -> None:
+        """Evaluate several TBFs at their current positions in one batch."""
+        if not indices:
+            return
+        trajectories = [self.state.trajectories[index] for index in indices]
+        results = self._evaluate_requests([self._trajectory_request(t) for t in trajectories])
+        for trajectory, result in zip(trajectories, results):
+            trajectory.electronic = result
+            trajectory.previous_wavefunction = result.wavefunction
 
     def _evaluate_trajectory(self, index: int) -> None:
-        trajectory = self.state.trajectories[index]
-        result = self._evaluate(
-            trajectory.positions, trajectory.state, trajectory.time, trajectory.previous_wavefunction,
-            gradient_states=(trajectory.state,),
-            nac_pairs=tuple(
-                (min(trajectory.state, target), max(trajectory.state, target))
-                for target in range(self.config.num_states) if target != trajectory.state
-            ),
-        )
-        trajectory.electronic = result
-        trajectory.previous_wavefunction = result.wavefunction
+        self._evaluate_trajectories([index])
+
+    def _evaluate_missing_trajectories(self) -> None:
+        self._evaluate_trajectories([
+            index for index, trajectory in enumerate(self.state.trajectories)
+            if trajectory.electronic is None
+        ])
 
     def _trajectory_nac_pairs(self, state: int) -> tuple[tuple[int, int], ...]:
         return tuple(
@@ -664,46 +730,73 @@ class SimulationRunner:
         right: TrajectoryBasisFunction,
         geometry: torch.Tensor,
     ) -> ElectronicStructureResult:
-        key = self._centroid_key(left, right, geometry)
-        if key not in self.centroid_cache:
-            pair = self._centroid_pair_key(left, right)
-            result = self._evaluate(
+        return self._evaluate_centroids([(left, right, geometry)])[0]
+
+    def _evaluate_centroids(
+        self,
+        pairs: list[tuple[TrajectoryBasisFunction, TrajectoryBasisFunction, torch.Tensor]],
+    ) -> list[ElectronicStructureResult]:
+        """Evaluate all uncached pair centroids in one batch, then serve from the cache."""
+        keys = [self._centroid_key(left, right, geometry) for left, right, geometry in pairs]
+        missing: dict[bytes, int] = {}
+        for position, key in enumerate(keys):
+            if key not in self.centroid_cache and key not in missing:
+                missing[key] = position
+        hits = len(keys) - len(missing)
+        if hits:
+            with self.metrics_lock:
+                self.runtime_metrics["centroid_cache_hits"] += hits
+        requests = []
+        for key, position in missing.items():
+            left, right, geometry = pairs[position]
+            requests.append(self._request(
                 geometry,
                 right.state,
                 self.state.quantum_time,
-                self.centroid_previous.get(pair),
+                self.centroid_previous.get(self._centroid_pair_key(left, right)),
                 gradients=False,
                 nac_pairs=(
                     () if left.state == right.state else
                     ((min(left.state, right.state), max(left.state, right.state)),)
                 ),
-            )
-            self.centroid_cache[key] = result
-            if result.wavefunction is not None:
-                self.centroid_previous[pair] = result.wavefunction
-            if (
-                left.state != right.state
-                and result.nacs is not None
-                and result.nac_mask is not None
-                and result.nac_mask[left.state, right.state]
-            ):
-                state_i, state_j = left.state, right.state
-                current_nac = result.nac_between(state_i, state_j).clone()
-                previous_nac = self.centroid_nac_previous.get(pair)
-                phase = 1.0 + 0.0j
-                if previous_nac is not None:
-                    overlap = B.vdot(previous_nac.to(current_nac.device), current_nac)
-                    if float(overlap.abs()) > 1.0e-14:
-                        phase = complex(B.angle_phase(overlap))
-                        current_nac = current_nac * phase
-                        result.nacs[state_i, state_j] = current_nac
-                        result.nacs[state_j, state_i] = -current_nac.conj()
-                self.centroid_nac_previous[pair] = current_nac
-                result.metadata["centroid_nac_parallel_transport_phase"] = phase
-        else:
-            with self.metrics_lock:
-                self.runtime_metrics["centroid_cache_hits"] += 1
-        return self.centroid_cache[key]
+            ))
+        if requests:
+            results = self._evaluate_requests(requests)
+            for (key, position), result in zip(missing.items(), results):
+                left, right, _geometry = pairs[position]
+                self._finish_centroid(left, right, key, result)
+        return [self.centroid_cache[key] for key in keys]
+
+    def _finish_centroid(
+        self,
+        left: TrajectoryBasisFunction,
+        right: TrajectoryBasisFunction,
+        key: bytes,
+        result: ElectronicStructureResult,
+    ) -> None:
+        pair = self._centroid_pair_key(left, right)
+        self.centroid_cache[key] = result
+        if result.wavefunction is not None:
+            self.centroid_previous[pair] = result.wavefunction
+        if (
+            left.state != right.state
+            and result.nacs is not None
+            and result.nac_mask is not None
+            and bool(result.nac_mask[left.state, right.state])
+        ):
+            state_i, state_j = left.state, right.state
+            current_nac = result.nac_between(state_i, state_j).clone()
+            previous_nac = self.centroid_nac_previous.get(pair)
+            phase = 1.0 + 0.0j
+            if previous_nac is not None:
+                overlap = B.vdot(previous_nac.to(current_nac.device), current_nac)
+                if float(overlap.abs()) > 1.0e-14:
+                    phase = complex(B.angle_phase(overlap))
+                    current_nac = current_nac * phase
+                    result.nacs[state_i, state_j] = current_nac
+                    result.nacs[state_j, state_i] = -current_nac.conj()
+            self.centroid_nac_previous[pair] = current_nac
+            result.metadata["centroid_nac_parallel_transport_phase"] = phase
 
     def _build_matrices(self, dt: float | None = None) -> MatrixSet:
         dt = self.config.time_step if dt is None else float(dt)
@@ -719,37 +812,27 @@ class SimulationRunner:
                 self._coupling_mode(), self.config.pair_overlap_threshold
             )
         )
-        total_pairs = len(self.state.trajectories) * (len(self.state.trajectories) - 1) // 2
-        active_pairs = 0
-        if self.electronic_pool is not None:
-            pairs: list[tuple[TrajectoryBasisFunction, TrajectoryBasisFunction, torch.Tensor]] = []
-            for index, left in enumerate(self.state.trajectories):
-                for right in self.state.trajectories[index + 1:]:
-                    if abs(gaussian_overlap(left, right, electronic=False)) < self.config.pair_overlap_threshold:
-                        continue
-                    active_pairs += 1
-                    centroid = (
-                        left.widths * left.positions + right.widths * right.positions
-                    ) / (left.widths + right.widths)
-                    if self._centroid_key(left, right, centroid) not in self.centroid_cache:
-                        pairs.append((left, right, centroid))
-            with ThreadPoolExecutor(max_workers=self.electronic_workers) as threads:
-                futures = [
-                    threads.submit(self._evaluate_centroid, left, right, centroid)
-                    for left, right, centroid in pairs
-                ]
-                for future in futures:
-                    future.result()
-        else:
-            active_pairs = sum(
-                abs(gaussian_overlap(left, right, electronic=False))
-                >= self.config.pair_overlap_threshold
-                for index, left in enumerate(self.state.trajectories)
-                for right in self.state.trajectories[index + 1:]
-            )
-        matrices = assembler.build(
-            self.state.trajectories, self._evaluate_centroid, velocities, forces, dt
+        trajectories = self.state.trajectories
+        total_pairs = len(trajectories) * (len(trajectories) - 1) // 2
+        pairs, _nuclear = SaddlePointHamiltonian.active_pairs(
+            trajectories, self.config.pair_overlap_threshold
         )
+        active_pairs = sum(1 for i, j in pairs if i != j)
+        evaluator = self._evaluate_centroid
+        if isinstance(assembler, SaddlePointHamiltonian):
+            # One batched electronic call for every unscreened centroid; the
+            # assembler then reads the cache (identical keys: same centroid formula).
+            self._evaluate_centroids([
+                (trajectories[i], trajectories[j], pair_centroid(trajectories[i], trajectories[j]))
+                for i, j in pairs
+                if i != j or trajectories[j].electronic is None
+            ])
+
+            def evaluator(left, right, geometry):
+                cached = self.centroid_cache.get(self._centroid_key(left, right, geometry))
+                return cached if cached is not None else self._evaluate_centroid(left, right, geometry)
+
+        matrices = assembler.build(trajectories, evaluator, velocities, forces, dt)
         self.state.matrices = matrices
         self.last_matrix_diagnostics = {
             "total_tbf_pairs": total_pairs,
@@ -968,37 +1051,163 @@ class SimulationRunner:
             self.quantum_energy_gate_active = exceeded
         return energy
 
+    def _uses_boris(self) -> bool:
+        return all(
+            hasattr(self.provider, name) for name in ("connection", "curvature", "scalar_gradient")
+        )
+
     def _propagate_trajectory(self, index: int, dt: float | None = None) -> None:
-        trajectory = self.state.trajectories[index]
+        self._propagate_trajectories([index], dt)
+
+    def _propagate_trajectories(self, indices: list[int], dt: float | None = None) -> None:
+        """Velocity-Verlet step of several TBFs with one batched endpoint evaluation.
+
+        Every TBF drifts with its start-point gradient, all endpoints are evaluated
+        together, then every TBF takes its closing half-kick.  Per TBF this is
+        exactly :func:`velocity_verlet`; an endpoint failure aborts the whole
+        batch before any TBF is modified.
+        """
         dt = self.config.time_step if dt is None else float(dt)
-        endpoint: ElectronicStructureResult | None = None
-        if all(hasattr(self.provider, name) for name in ("connection", "curvature", "scalar_gradient")):
-            trajectory.positions, trajectory.momenta = berry_boris_step(
-                trajectory.positions, trajectory.momenta, trajectory.masses, trajectory.state, dt,
-                self.provider.connection, self.provider.curvature, self.provider.scalar_gradient,
-            )
-        else:
-            gradient0 = trajectory.electronic.gradients[trajectory.state]
-
-            def gradient_at(positions: torch.Tensor) -> torch.Tensor:
-                nonlocal endpoint
-                endpoint = self._evaluate(
-                    positions,
-                    trajectory.state,
-                    trajectory.time + dt,
-                    trajectory.previous_wavefunction,
-                    gradient_states=(trajectory.state,),
-                    nac_pairs=self._trajectory_nac_pairs(trajectory.state),
+        trajectories = [self.state.trajectories[index] for index in indices]
+        if self.config.nuclear_substepping == "tbf" and dt > 0 and not self._uses_boris():
+            self._substep_trajectories(trajectories, dt)
+            return
+        if self._uses_boris():
+            for trajectory in trajectories:
+                trajectory.positions, trajectory.momenta = berry_boris_step(
+                    trajectory.positions, trajectory.momenta, trajectory.masses, trajectory.state, dt,
+                    self.provider.connection, self.provider.curvature, self.provider.scalar_gradient,
                 )
-                return endpoint.gradient_at_state(trajectory.state)
-
-            trajectory.positions, trajectory.momenta, _ = velocity_verlet(
-                trajectory.positions, trajectory.momenta, trajectory.masses, dt, gradient0, gradient_at
+                trajectory.time += dt
+                trajectory.electronic = None
+            self.state.matrices = None
+            return
+        drifted = [
+            verlet_drift(
+                trajectory.positions, trajectory.momenta, trajectory.masses, dt,
+                trajectory.electronic.gradients[trajectory.state],
             )
-        trajectory.time += dt
-        trajectory.electronic = endpoint
-        if endpoint is not None:
-            trajectory.previous_wavefunction = endpoint.wavefunction
+            for trajectory in trajectories
+        ]
+        results = self._evaluate_requests([
+            self._trajectory_request(trajectory, positions, trajectory.time + dt)
+            for trajectory, (positions, _half) in zip(trajectories, drifted)
+        ])
+        for trajectory, (positions, half), result in zip(trajectories, drifted, results):
+            trajectory.positions = positions
+            trajectory.momenta = verlet_kick(half, dt, result.gradient_at_state(trajectory.state))
+            trajectory.time += dt
+            trajectory.electronic = result
+            trajectory.previous_wavefunction = result.wavefunction
+        self.state.matrices = None
+
+    def _classical_gate_rejects(
+        self, trajectory: TrajectoryBasisFunction, momenta: torch.Tensor,
+        result: ElectronicStructureResult,
+    ) -> str | None:
+        """Reason a trial substep breaks the classical-energy gate, if it does.
+
+        Mirrors :meth:`_check_classical_energies`, which still records the
+        authoritative events at the outer step; this only decides refinement.
+        """
+        if not (
+            self.config.adaptive_classical_timestep
+            and self.config.classical_energy_policy == "error"
+        ):
+            return None
+        reference = self.classical_energy_references.get(trajectory.identifier)
+        if reference is None:
+            return None
+        tolerance = (
+            self.config.energy_tolerance
+            if self.config.classical_energy_tolerance is None
+            else self.config.classical_energy_tolerance
+        )
+        kinetic = float(torch.sum(momenta**2 / (2.0 * trajectory.masses)))
+        energy = kinetic + float(result.energies[trajectory.state])
+        if abs(energy - reference) > tolerance + self.config.classical_energy_numerical_margin:
+            return (
+                "classical energy violation: "
+                f"trajectory={trajectory.label}, reference={reference}, current={energy}, "
+                f"drift={energy - reference}, tolerance={tolerance}"
+            )
+        return None
+
+    def _substep_trajectories(
+        self, trajectories: list[TrajectoryBasisFunction], dt: float
+    ) -> None:
+        """Advance every TBF by ``dt`` with its own adaptive velocity-Verlet substeps.
+
+        All TBFs that still have to reach the outer endpoint are evaluated in one
+        batch per pass.  A TBF whose trial substep fails a refinable electronic
+        continuity check or the classical-energy gate halves only its own substep
+        (down to ``minimum_nuclear_time_step``) and retries from its last accepted
+        state; the others continue.  Outer-step synchronization (centroids and the
+        quantum step) is unchanged, so the endpoints agree with global refinement
+        up to the integration error of the refined members.
+        """
+        targets = [trajectory.time + dt for trajectory in trajectories]
+        steps = [dt] * len(trajectories)
+        active = list(range(len(trajectories)))
+        tolerate = self._is_refinable_electronic_failure
+        while active:
+            sizes, drifted, requests = [], [], []
+            for slot in active:
+                trajectory = trajectories[slot]
+                remaining = targets[slot] - trajectory.time
+                size = remaining if steps[slot] >= remaining - 1.0e-12 else steps[slot]
+                positions, half = verlet_drift(
+                    trajectory.positions, trajectory.momenta, trajectory.masses, size,
+                    trajectory.electronic.gradients[trajectory.state],
+                )
+                sizes.append(size)
+                drifted.append((positions, half))
+                requests.append(
+                    self._trajectory_request(trajectory, positions, trajectory.time + size)
+                )
+            outputs = self._evaluate_requests(requests, tolerate=tolerate)
+            still_active = []
+            for slot, size, (positions, half), output in zip(active, sizes, drifted, outputs):
+                trajectory = trajectories[slot]
+                reason = None
+                momenta = None
+                if isinstance(output, ElectronicStructureError):
+                    reason = str(output)
+                else:
+                    momenta = verlet_kick(half, size, output.gradient_at_state(trajectory.state))
+                    reason = self._classical_gate_rejects(trajectory, momenta, output)
+                if reason is not None:
+                    refined = self._refined_nuclear_time_step(size)
+                    if refined is None:
+                        error = (
+                            output if isinstance(output, ElectronicStructureError)
+                            else RuntimeError(reason)
+                        )
+                        error.refinement_exhausted = True
+                        raise error
+                    self.state.events.append({
+                        "kind": "tbf_step_refinement",
+                        "time": trajectory.time,
+                        "trajectory": trajectory.label,
+                        "trajectory_id": trajectory.identifier,
+                        "from_dt": size,
+                        "to_dt": refined,
+                        "reason": reason,
+                    })
+                    steps[slot] = refined
+                    still_active.append(slot)
+                    continue
+                trajectory.positions = positions
+                trajectory.momenta = momenta
+                trajectory.time = (
+                    targets[slot] if abs(targets[slot] - (trajectory.time + size)) < 1.0e-12
+                    else trajectory.time + size
+                )
+                trajectory.electronic = output
+                trajectory.previous_wavefunction = output.wavefunction
+                if trajectory.time < targets[slot] - 1.0e-12:
+                    still_active.append(slot)
+            active = still_active
         self.state.matrices = None
 
     def _current_snapshot(self, key: tuple[str, int]) -> SpawnReplaySnapshot:
@@ -1535,29 +1744,21 @@ class SimulationRunner:
             os.fsync(stream.fileno())
 
     def _execute_trajectory_batch(self, tasks: list[Task], dt: float) -> None:
-        if self.electronic_pool is None or len(tasks) < 2:
-            for index, task in enumerate(tasks):
-                self._execute(
-                    task, lambda current, idx=index: self._propagate_trajectory(idx, dt)
-                )
-            return
-        snapshot = self._current_snapshot(("trajectory-batch", -1))
+        """Propagate all TBFs as one transaction (one batched electronic call)."""
         try:
-            with ThreadPoolExecutor(max_workers=self.electronic_workers) as threads:
-                futures = [
-                    threads.submit(self._propagate_trajectory, index, dt)
-                    for index in range(len(tasks))
-                ]
-                for future in futures:
-                    future.result()
+            for task in tasks:
+                if not task.dependencies <= self.queue.completed:
+                    missing = sorted(task.dependencies - self.queue.completed)
+                    raise RuntimeError(
+                        f"task {task.identifier} has incomplete dependencies: {missing}"
+                    )
+            self._propagate_trajectories(list(range(len(tasks))), dt)
         except BaseException as exc:
-            self._restore_spawn_snapshot(snapshot)
-            self.state.events.append({
-                "kind": "task_failure",
-                "task": "trajectory_batch",
-                "time": self.state.quantum_time,
-                "error": str(exc),
-            })
+            # Replay owns its queue transaction; see _execute.
+            for task in tasks:
+                if self.active_replay is None:
+                    self.queue.fail(task, exc)
+                self._journal_task(task, "failed", str(exc))
             self._checkpoint()
             raise
         for task in tasks:
@@ -1688,8 +1889,7 @@ class SimulationRunner:
             self._restore_spawn_snapshot(self.active_step_snapshot)
             self.active_step_snapshot = None
         if not self.is_restart and self.state.step == 0:
-            for index in range(len(self.state.trajectories)):
-                self._evaluate_trajectory(index)
+            self._evaluate_trajectories(list(range(len(self.state.trajectories))))
             self._build_matrices()
             self._check_classical_energies()
             initial_quantum_energy = self._check_quantum_energy()
@@ -1715,9 +1915,7 @@ class SimulationRunner:
             and (target_step is None or self.state.step < target_step)
         ):
             self.centroid_cache.clear()
-            for index, trajectory in enumerate(self.state.trajectories):
-                if trajectory.electronic is None:
-                    self._evaluate_trajectory(index)
+            self._evaluate_missing_trajectories()
 
             dt = self._nuclear_time_step(target_time)
             start_in_coupling = self._coupling_region_active()
@@ -1761,6 +1959,7 @@ class SimulationRunner:
                 # hard stops.
                 if (
                     self._is_refinable_electronic_failure(exc)
+                    and not getattr(exc, "refinement_exhausted", False)
                     and self._retry_nuclear_step(
                         self.active_step_snapshot, dt, str(exc)
                     )
@@ -1770,9 +1969,7 @@ class SimulationRunner:
             self.state.quantum_time += dt
             self.state.step += 1
             self.centroid_cache.clear()
-            for index, trajectory in enumerate(self.state.trajectories):
-                if trajectory.electronic is None:
-                    self._evaluate_trajectory(index)
+            self._evaluate_missing_trajectories()
             coupling_dt = self.config.coupling_time_step or self.config.time_step
             if (
                 dt > coupling_dt + 1.0e-15
@@ -1981,8 +2178,7 @@ class SimulationRunner:
             self._spawn(candidate)
             spawned_at_end |= len(self.state.trajectories) > before
         if spawned_at_end:
-            for index in range(len(self.state.trajectories)):
-                self._evaluate_trajectory(index)
+            self._evaluate_trajectories(list(range(len(self.state.trajectories))))
             self._build_matrices()
             self.writer.write_step(
                 self.state,

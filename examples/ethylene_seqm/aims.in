@@ -7,7 +7,10 @@ num_states 3
 initial_state 1
 time_step 20 au
 coupling_time_step 5 au
+min_time_step 0.001220703125 au
 minimum_nuclear_time_step 0.625 au
+# Refine only the TBF whose step is rejected; batched TBFs keep their steps.
+nuclear_substepping tbf
 simulation_time 400 au
 random_seed 87062
 initial_condition wigner
@@ -17,6 +20,10 @@ temperature 0
 electronic_method casci
 provider_option method OM3
 provider_option active_mo_indices homo:lumo
+# FOMO-CASCI: Gaussian-broadened (erfc) occupations with Granucci's width
+# w = 0.1 Eh, i.e. seqm occ_kT = sqrt(2) w = 3.85 eV.  Plain RHF-CASCI(2,2) jumps
+# where the (pi)^2 and (pi*)^2 RHF solutions cross near the twisted geometry.
+provider_option fomo_kT 3.85
 provider_option scf_eps 1e-10
 # Damped mixing stays on the lowest RHF solution of twisted ethylene; the default
 # accelerated converger (4) can land on a higher SCF solution there.

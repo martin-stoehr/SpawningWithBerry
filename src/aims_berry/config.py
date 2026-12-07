@@ -66,6 +66,7 @@ class SimulationConfig:
     quantum_energy_policy: Literal["record", "error"] = "record"
     classical_energy_policy: Literal["record", "error"] = "error"
     adaptive_classical_timestep: bool = True
+    nuclear_substepping: Literal["global", "tbf"] = "global"
     classical_energy_tolerance: float | None = None
     classical_energy_numerical_margin: float = 0.0
     norm_tolerance: float = 1.0e-6
@@ -141,6 +142,8 @@ class SimulationConfig:
             raise ConfigError("cumulative_norm_tolerance must be positive")
         if self.output_every < 1:
             raise ConfigError("output_every must be positive")
+        if self.nuclear_substepping not in {"global", "tbf"}:
+            raise ConfigError("nuclear_substepping must be global or tbf")
         if self.pair_overlap_threshold < 0 or self.pair_overlap_threshold >= 1:
             raise ConfigError("pair_overlap_threshold must be in [0, 1)")
         device = str(self.device).lower()
@@ -201,6 +204,7 @@ _SCALAR_TYPES: dict[str, type] = {
     "quantum_energy_policy": str,
     "classical_energy_policy": str,
     "adaptive_classical_timestep": bool,
+    "nuclear_substepping": str,
     "classical_energy_tolerance": float,
     "classical_energy_numerical_margin": float,
     "norm_tolerance": float,
