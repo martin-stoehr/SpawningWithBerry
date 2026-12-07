@@ -11,6 +11,8 @@ min_time_step 0.001220703125 au
 minimum_nuclear_time_step 0.625 au
 # Refine only the TBF whose step is rejected; batched TBFs keep their steps.
 nuclear_substepping tbf
+# Carry each TBF's own energy in its Gaussian phase (non-stiff amplitudes).
+tbf_phase lagrangian
 simulation_time 400 au
 random_seed 87062
 initial_condition wigner

@@ -66,9 +66,27 @@ def _midpoint(start: MatrixSet, end: MatrixSet | None) -> MatrixSet:
     )
 
 
-def _energy_reference(coefficients: torch.Tensor, matrices: MatrixSet) -> float:
+def _reference_operator(matrices: MatrixSet, reference: str) -> torch.Tensor:
+    """Operator whose Rayleigh quotient is removed as a global phase.
+
+    ``hamiltonian``: ``H`` (frozen Gaussian phases, where the large electronic
+    energy sits on the diagonal of ``H - i tau``).  ``effective``: ``H - i tau``
+    itself; with Lagrangian phases its diagonal already vanishes, and removing
+    ``<H>`` instead would reintroduce the electronic energy as a stiff shift.
+    """
+    if reference == "hamiltonian":
+        return matrices.hamiltonian
+    if reference == "effective":
+        return matrices.hamiltonian - 1j * matrices.sdot
+    raise ValueError("energy reference must be 'hamiltonian' or 'effective'")
+
+
+def _energy_reference(
+    coefficients: torch.Tensor, matrices: MatrixSet, reference: str = "hamiltonian"
+) -> float:
     metric_norm0 = B.vdot(coefficients, matrices.overlap @ coefficients)
-    energy = B.vdot(coefficients, matrices.hamiltonian @ coefficients) / metric_norm0
+    operator = _reference_operator(matrices, reference)
+    energy = B.vdot(coefficients, operator @ coefficients) / metric_norm0
     norm_value, energy_value = torch.stack((metric_norm0.abs(), energy.real)).tolist()
     if norm_value < 1.0e-14:
         raise ValueError("cannot propagate a zero-metric-norm coefficient vector")
@@ -183,6 +201,40 @@ def _retained_counts(values: torch.Tensor, threshold: float) -> torch.Tensor:
     return (values > cutoff[..., None]).sum(dim=-1)
 
 
+@dataclasses.dataclass(frozen=True)
+class GaussianPhases:
+    """Per-TBF Gaussian phases and their rates at the two ends of an interval."""
+
+    start: torch.Tensor
+    end: torch.Tensor
+    start_rate: torch.Tensor
+    end_rate: torch.Tensor
+
+    def at(self, fractions: torch.Tensor, dt: float) -> tuple[torch.Tensor, torch.Tensor]:
+        """Cubic Hermite ``gamma(t)`` and ``gamma_dot(t)`` at interval fractions, (K, N)."""
+        s = fractions.reshape(-1, 1)
+        h00, h10 = 2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s
+        h01, h11 = -2 * s**3 + 3 * s**2, s**3 - s**2
+        gamma = (h00 * self.start + h10 * dt * self.start_rate
+                 + h01 * self.end + h11 * dt * self.end_rate)
+        d00, d10 = 6 * s**2 - 6 * s, 3 * s**2 - 4 * s + 1
+        d01, d11 = -6 * s**2 + 6 * s, 3 * s**2 - 2 * s
+        rate = (d00 * self.start + d01 * self.end) / dt + d10 * self.start_rate + d11 * self.end_rate
+        return gamma, rate
+
+
+def _to_frozen_gauge(matrices: MatrixSet, gamma: torch.Tensor, rate: torch.Tensor):
+    """(S~, H~, tau~) of the same basis with its Gaussian phases removed.
+
+    With ``Phi = diag(exp(i gamma))``: ``S = Phi^H S~ Phi`` (same for H) and
+    ``tau = Phi^H (tau~ + i S~ diag(gamma_dot)) Phi``.
+    """
+    phi = torch.exp(1j * gamma)
+    rotate = phi[:, None] * phi.conj()[None, :]
+    overlap = matrices.overlap * rotate
+    return overlap, matrices.hamiltonian * rotate, matrices.sdot * rotate - 1j * overlap * rate[None, :]
+
+
 class _RefinementLevel:
     """All coefficient-independent work for ``substeps`` interpolated Cayley steps.
 
@@ -193,17 +245,36 @@ class _RefinementLevel:
     :func:`_interpolated_metric_matrices` nodes.
     """
 
-    def __init__(self, start: MatrixSet, end: MatrixSet, dt: float, substeps: int, threshold: float):
+    def __init__(
+        self, start: MatrixSet, end: MatrixSet, dt: float, substeps: int, threshold: float,
+        reference: str = "hamiltonian", phases: GaussianPhases | None = None,
+    ):
+        self.reference = reference
         device = start.overlap.device
         fractions = (
             torch.arange(substeps + 1, dtype=B.REAL, device=device) / substeps
         )[:, None, None]
         weights = 1.0 - fractions
-        overlap = weights * start.overlap + fractions * end.overlap
-        hamiltonian = weights * start.hamiltonian + fractions * end.hamiltonian
-        raw_tau = weights * start.sdot + fractions * end.sdot
-        metric_derivative = (end.overlap - start.overlap) / dt
+        if phases is None:
+            s0, h0, t0 = start.overlap, start.hamiltonian, start.sdot
+            s1, h1, t1 = end.overlap, end.hamiltonian, end.sdot
+        else:
+            # Interpolate the smooth phase-free matrices, as frozen phases would,
+            # then re-attach the (Hermite-interpolated) phases at every node.
+            s0, h0, t0 = _to_frozen_gauge(start, phases.start, phases.start_rate)
+            s1, h1, t1 = _to_frozen_gauge(end, phases.end, phases.end_rate)
+        overlap = weights * s0 + fractions * s1
+        hamiltonian = weights * h0 + fractions * h1
+        raw_tau = weights * t0 + fractions * t1
+        metric_derivative = (s1 - s0) / dt
         tau = 0.5 * (raw_tau - raw_tau.mH) + 0.5 * metric_derivative
+        if phases is not None:
+            gamma, rate = phases.at(fractions, dt)
+            phi = torch.exp(1j * gamma)                             # (K, N)
+            rotate = phi.conj()[:, :, None] * phi[:, None, :]        # Phi^H M Phi
+            tau = (tau + 1j * overlap * rate[:, None, :]) * rotate
+            overlap = overlap * rotate
+            hamiltonian = hamiltonian * rotate
         self.dt = dt / substeps
         self.substeps = substeps
         self.threshold = threshold
@@ -237,7 +308,11 @@ class _RefinementLevel:
         hamiltonian = self.mid_hamiltonian[index]
         dt = self.dt
         metric_norm0 = B.vdot(coefficients, overlap @ coefficients)
-        energy = (B.vdot(coefficients, hamiltonian @ coefficients) / metric_norm0).real
+        operator = (
+            hamiltonian if self.reference == "hamiltonian"
+            else hamiltonian - 1j * self.mid_tau[index]
+        )
+        energy = (B.vdot(coefficients, operator @ coefficients) / metric_norm0).real
         effective = hamiltonian - energy * overlap - 1j * self.mid_tau[index]
         count = self.mid_counts[index]
         if count == 0:
@@ -288,12 +363,18 @@ def adaptive_cayley_step(
     convergence_tolerance: float = 1.0e-6,
     norm_tolerance: float = 1.0e-10,
     min_time_step: float | None = None,
+    energy_reference: str = "hamiltonian",
+    phases: GaussianPhases | None = None,
 ) -> QuantumStepResult:
     """Adaptively converge generalized Cayley propagation between endpoints.
 
     Refinement changes only the coefficient solve and requests no midpoint
     electronic evaluations.  Material norm drift is rejected, never hidden by
     unconditional normalization.
+
+    ``phases`` (moving Gaussian phases) makes the interpolation phase-aware: the
+    endpoint matrices are interpolated without their rapidly rotating phase factors,
+    which are restored exactly at every substep node.
     """
 
     if dt <= 0:
@@ -316,18 +397,23 @@ def adaptive_cayley_step(
     norm_before = metric_norm(coefficients, start.overlap)
     if norm_before <= 0:
         raise ValueError("cannot propagate a non-positive metric norm")
-    raw_mid_tau = 0.5 * (start.sdot + end.sdot)
-    metric_derivative = (end.overlap - start.overlap) / dt
+    if phases is None:
+        s0, t0, s1, t1 = start.overlap, start.sdot, end.overlap, end.sdot
+    else:
+        s0, _h0, t0 = _to_frozen_gauge(start, phases.start, phases.start_rate)
+        s1, _h1, t1 = _to_frozen_gauge(end, phases.end, phases.end_rate)
+    raw_mid_tau = 0.5 * (t0 + t1)
+    metric_derivative = (s1 - s0) / dt
     metric_residual = float(torch.max(torch.abs(metric_derivative - raw_mid_tau - raw_mid_tau.mH)))
     retained = _retained_subspace(end.overlap, threshold)[1]
 
     previous: torch.Tensor | None = None
     last: QuantumStepResult | None = None
     substeps = 1
-    _energy_reference(coefficients, start)  # rejects a zero-metric-norm vector up front
+    _energy_reference(coefficients, start, energy_reference)  # rejects zero metric norm
     while substeps <= maximum_power:
         propagated = coefficients.clone()
-        level = _RefinementLevel(start, end, dt, substeps, threshold)
+        level = _RefinementLevel(start, end, dt, substeps, threshold, energy_reference, phases)
         for index in range(substeps):
             propagated = level.step(propagated, index)
         norm_after = metric_norm(propagated, end.overlap)
@@ -373,6 +459,7 @@ def rk45_step(
     dt: float,
     threshold: float = 1.0e-8,
     end_matrices: MatrixSet | None = None,
+    energy_reference: str = "hamiltonian",
 ) -> torch.Tensor:
     """Propagate with the frozen midpoint generator ``-i S^{-1} (H - E_ref S - i tau)``.
 
@@ -382,7 +469,7 @@ def rk45_step(
     """
     midpoint = _midpoint(matrices, end_matrices)
     coefficients = B.cplx(amplitudes, device=midpoint.overlap.device)
-    energy_reference = _energy_reference(coefficients, midpoint)
+    energy_reference = _energy_reference(coefficients, midpoint, energy_reference)
     _, s_minus_half, _ = regularized_metric(midpoint.overlap, threshold)
     sinv = s_minus_half @ s_minus_half
     effective = midpoint.hamiltonian - energy_reference * midpoint.overlap - 1j * midpoint.sdot

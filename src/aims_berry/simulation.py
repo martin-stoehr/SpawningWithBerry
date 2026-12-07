@@ -30,6 +30,7 @@ from .dynamics.hamiltonian import (
 )
 from .dynamics.gaussian import pair_centroid
 from .dynamics.quantum import (
+    GaussianPhases,
     QuantumPropagationError,
     adaptive_cayley_step,
     metric_norm,
@@ -832,7 +833,9 @@ class SimulationRunner:
                 cached = self.centroid_cache.get(self._centroid_key(left, right, geometry))
                 return cached if cached is not None else self._evaluate_centroid(left, right, geometry)
 
-        matrices = assembler.build(trajectories, evaluator, velocities, forces, dt)
+        matrices = assembler.build(
+            trajectories, evaluator, velocities, forces, dt, self._phase_rates(trajectories)
+        )
         self.state.matrices = matrices
         self.last_matrix_diagnostics = {
             "total_tbf_pairs": total_pairs,
@@ -1051,6 +1054,39 @@ class SimulationRunner:
             self.quantum_energy_gate_active = exceeded
         return energy
 
+    def _phase_rates(self, trajectories: list[TrajectoryBasisFunction]) -> list[float] | None:
+        if self.config.tbf_phase != "lagrangian":
+            return None
+        return [
+            trajectory.lagrangian_phase_rate(trajectory.electronic.energies[trajectory.state])
+            for trajectory in trajectories
+        ]
+
+    def _advance_phase(
+        self, trajectory: TrajectoryBasisFunction, start_rate: float | None, dt: float
+    ) -> None:
+        """Trapezoidal phase update over a completed Verlet step (endpoint data set)."""
+        if start_rate is None:
+            return
+        end_rate = trajectory.lagrangian_phase_rate(
+            trajectory.electronic.energies[trajectory.state]
+        )
+        trajectory.phase += 0.5 * dt * (start_rate + end_rate)
+
+    def _gaussian_phases(self) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """(phases, phase rates) of all TBFs, or None for frozen phases."""
+        rates = self._phase_rates(self.state.trajectories)
+        if rates is None:
+            return None
+        phases = [trajectory.phase for trajectory in self.state.trajectories]
+        return (
+            torch.tensor(phases, dtype=B.REAL, device=self.device),
+            torch.tensor(rates, dtype=B.REAL, device=self.device),
+        )
+
+    def _energy_reference_mode(self) -> str:
+        return "effective" if self.config.tbf_phase == "lagrangian" else "hamiltonian"
+
     def _uses_boris(self) -> bool:
         return all(
             hasattr(self.provider, name) for name in ("connection", "curvature", "scalar_gradient")
@@ -1089,16 +1125,20 @@ class SimulationRunner:
             )
             for trajectory in trajectories
         ]
+        start_rates = self._phase_rates(trajectories) or [None] * len(trajectories)
         results = self._evaluate_requests([
             self._trajectory_request(trajectory, positions, trajectory.time + dt)
             for trajectory, (positions, _half) in zip(trajectories, drifted)
         ])
-        for trajectory, (positions, half), result in zip(trajectories, drifted, results):
+        for trajectory, (positions, half), result, rate in zip(
+            trajectories, drifted, results, start_rates
+        ):
             trajectory.positions = positions
             trajectory.momenta = verlet_kick(half, dt, result.gradient_at_state(trajectory.state))
             trajectory.time += dt
             trajectory.electronic = result
             trajectory.previous_wavefunction = result.wavefunction
+            self._advance_phase(trajectory, rate, dt)
         self.state.matrices = None
 
     def _classical_gate_rejects(
@@ -1197,6 +1237,12 @@ class SimulationRunner:
                     steps[slot] = refined
                     still_active.append(slot)
                     continue
+                start_rate = (
+                    trajectory.lagrangian_phase_rate(
+                        trajectory.electronic.energies[trajectory.state]
+                    )
+                    if self.config.tbf_phase == "lagrangian" else None
+                )
                 trajectory.positions = positions
                 trajectory.momenta = momenta
                 trajectory.time = (
@@ -1205,6 +1251,7 @@ class SimulationRunner:
                 )
                 trajectory.electronic = output
                 trajectory.previous_wavefunction = output.wavefunction
+                self._advance_phase(trajectory, start_rate, size)
                 if trajectory.time < targets[slot] - 1.0e-12:
                     still_active.append(slot)
             active = still_active
@@ -1938,6 +1985,7 @@ class SimulationRunner:
             self.active_step_snapshot = self._current_snapshot(
                 (f"outer-step-{self.state.step}", -1)
             )
+            start_phases = self._gaussian_phases()
             if not self._in_replay:
                 self._checkpoint()
 
@@ -2020,6 +2068,14 @@ class SimulationRunner:
                 dependencies=[task.identifier for task in propagation_tasks],
             )
 
+            phases = None
+            if start_phases is not None:
+                end_phases = self._gaussian_phases()
+                phases = GaussianPhases(
+                    start=start_phases[0], end=end_phases[0],
+                    start_rate=start_phases[1], end_rate=end_phases[1],
+                )
+
             def quantum_action(_task: Task) -> None:
                 before = metric_norm(self.state.amplitudes, start_matrices.overlap)
                 if self.quantum_norm_reference is None:
@@ -2038,6 +2094,8 @@ class SimulationRunner:
                                 convergence_tolerance=self.config.norm_tolerance,
                                 norm_tolerance=min(self.config.norm_tolerance, 1.0e-10),
                                 min_time_step=self.config.min_time_step,
+                                energy_reference=self._energy_reference_mode(),
+                                phases=phases,
                             )
                             break
                         except QuantumPropagationError as exc:
@@ -2077,6 +2135,7 @@ class SimulationRunner:
                         dt,
                         self.config.regularization_threshold,
                         end_matrices,
+                        energy_reference=self._energy_reference_mode(),
                     )
                     after = metric_norm(propagated, end_matrices.overlap)
                     if abs(after - before) > min(self.config.norm_tolerance, 1.0e-10):

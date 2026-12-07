@@ -55,6 +55,17 @@ class TrajectoryBasisFunction:
     def device(self) -> torch.device:
         return self.positions.device
 
+    def lagrangian_phase_rate(self, energy: float | torch.Tensor) -> float:
+        """Phase rate ``gamma_dot = sum p^2/2m - E - sum a/2m`` of this frozen Gaussian.
+
+        With it the diagonal of the effective Hamiltonian ``H - i tau`` vanishes: the
+        Gaussian's own kinetic energy, width energy, and potential are carried by its
+        phase, and the amplitudes see only couplings (see ``dynamics.gaussian``).
+        """
+        kinetic = torch.sum(self.momenta**2 / (2.0 * self.masses))
+        width = torch.sum(self.widths / (2.0 * self.masses))
+        return float(kinetic - width) - float(energy)
+
     def copy_child(self, state: int, momenta: torch.Tensor) -> "TrajectoryBasisFunction":
         label = f"{self.label}b{self.spawn_count + 1}"
         identifier = uuid.uuid5(
@@ -71,6 +82,9 @@ class TrajectoryBasisFunction:
             identifier=identifier,
             parent_id=self.identifier,
             generation=self.generation + 1,
+            # The child starts with zero amplitude, so any constant phase is a gauge;
+            # inheriting the parent's keeps the parent-child overlap phase continuous.
+            phase=self.phase,
         )
 
 

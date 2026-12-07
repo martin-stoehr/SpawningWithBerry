@@ -74,7 +74,9 @@ class SaddlePointHamiltonian:
         velocities: list[torch.Tensor],
         forces: list[torch.Tensor],
         dt: float,
+        phase_rates: list[float] | None = None,
     ) -> MatrixSet:
+        """``phase_rates`` are the TBFs' ``gamma_dot`` (zero for frozen phases)."""
         count = len(trajectories)
         basis = StackedBasis.from_trajectories(trajectories)
         device = basis.positions.device
@@ -84,7 +86,11 @@ class SaddlePointHamiltonian:
         rdot = torch.stack([B.real(v, device=device).reshape(-1) for v in velocities])
         pdot = torch.stack([B.real(f, device=device).reshape(-1) for f in forces])
         overlap = _upper_to_hermitian(nuclear * same)
-        sdot = sdot_matrix(factors, rdot, pdot) * same
+        gamma_dot = (
+            0.0 if phase_rates is None
+            else torch.tensor(phase_rates, dtype=B.REAL, device=device)
+        )
+        sdot = sdot_matrix(factors, rdot, pdot, gamma_dot) * same
         kinetic = kinetic_matrix(factors)
         momentum = momentum_tensor(factors)
 
@@ -262,7 +268,7 @@ class BerryExactHamiltonian:
             value += -1j * self._x_weighted(left, right, derivative_at) * p_axis * other / right.masses.flat[axis]
         return value
 
-    def build(self, trajectories, _centroid_evaluator, velocities, forces, _dt) -> MatrixSet:
+    def build(self, trajectories, _centroid_evaluator, velocities, forces, _dt, phase_rates=None) -> MatrixSet:
         count = len(trajectories)
         device = trajectories[0].device
         overlap = overlap_matrix(trajectories)
@@ -270,7 +276,10 @@ class BerryExactHamiltonian:
         sdot = np.zeros((count, count), dtype=np.complex128)
         for i, left in enumerate(trajectories):
             for j, right in enumerate(trajectories):
-                sdot[i, j] = gaussian_sdot(left, right, velocities[j], forces[j])
+                sdot[i, j] = gaussian_sdot(
+                    left, right, velocities[j], forces[j],
+                    0.0 if phase_rates is None else phase_rates[j],
+                )
             for j in range(i, count):
                 value = self._electronic_element(left, trajectories[j])
                 hamiltonian[i, j] = value

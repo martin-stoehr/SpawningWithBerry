@@ -58,6 +58,25 @@ floating-point roundoff, not bitwise.
 `run_directory/geometries/step-<frame>/` whenever a committed HDF5 frame is
 written; its cadence therefore follows `output_every`. Replay-staged frames are
 not exported.
+`tbf_phase` sets the phase gamma of each frozen Gaussian
+`g = prod (2a/pi)^(1/4) exp(-a(x-R)^2 + ip(x-R) + i gamma/ndof)`. `frozen` (default)
+keeps gamma fixed, so each TBF's kinetic and potential energy stays in the diagonal
+of `H - i tau`; after spawning the TBFs then rotate against each other at rates set by
+their energy differences, and the coefficient propagator needs many substeps.
+`lagrangian` integrates `gamma_dot = sum p^2/2m - E_state - sum a/2m`
+(trapezoidal, along every velocity-Verlet step and substep). This cancels the diagonal
+of `H - i tau` exactly at every endpoint; amplitudes then change only through
+couplings, and the coefficient propagator needs one to two orders of magnitude fewer
+substeps (ethylene with spawning: 115266 -> 1670 Cayley substeps over 1000 au). The
+couplings between TBFs then carry the rotating factors `exp(i(gamma_j - gamma_i))`;
+the Cayley integrator interpolates the endpoint matrices without these factors and
+restores them at every substep from a cubic Hermite `gamma(t)`, and removes
+`Re<H - i tau>` rather than `<H>` as the global energy reference. Both choices represent
+the same wavefunction and give the same results to the coefficient tolerance
+(ethylene and PySpawn-cone populations agree to 2e-6). Spawned children inherit their
+parent's phase. `frozen` remains the default so that existing runs and checkpoints
+continue unchanged; `lagrangian` is recommended for new runs. The `rk45` integrator
+does not use the phase-aware interpolation.
 `nuclear_substepping` chooses how a rejected velocity-Verlet step is refined.
 `global` (default) restores the whole outer step and retries every TBF and the
 quantum step at half the nuclear step, as described below. `tbf` keeps the outer
