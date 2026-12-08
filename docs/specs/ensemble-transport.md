@@ -219,7 +219,14 @@ Breakdown at 32 members (`max_wait 10`), 250 s wall time:
 - **Fixed cost dominates:** at ~1.1 s fixed cost per call, about 130 s of the 250 s is
   per-call overhead, independent of batch size.
 
-Levers, by expected gain at this size:
+After merging TBF and centroid requests into one seqm call (commit `8b36ea6`), the same
+run takes 206 s (4.8× serial):
+- 81 dispatches are now 81 seqm calls;
+- the provider is busy 136 s (66%) and idle 70 s (34%).
+
+The idle share is now the larger lever for the process transport.
+
+Levers, by expected gain at this size (lever 2 done):
 1. **Lower seqm's fixed per-call cost.** It dominates even at batch size 1 (seqm side).
 2. **Merge TBF and centroid requests into one seqm call** (gradients for the union of
    states). That removes about a third of the calls (aims-berry side).
