@@ -205,4 +205,26 @@ new seqm layout (`04eb487`):
 | Initial conditions | serial | threads | Speed-up | Provider calls (threads) | Mean / max batch |
 | --- | --- | --- | --- | --- | --- |
 | 8 | 249 s | 60 s | 4.2× | 33 | 5.8 / 8 |
+| 16 | ~500 s (est.) | 198 s (167 s with max_wait 10) | 2.5× (3.0×) | 89 (75) | 6.0 / 16 (7.1 / 16) |
+| 32 | ~1000 s (est.) | 268 s (250 s with max_wait 10) | 3.7× (4.0×) | 97 (81) | 11.0 / 32 (13.2 / 32) |
+
+Serial estimates use the measured 31 s per member.
+
+Breakdown at 32 members (`max_wait 10`), 250 s wall time:
+- **Provider (seqm) busy:** 184 s (74%).
+- **Idle, waiting for serialized member Python work:** 66 s (26%). This is what processes
+  (C) can overlap.
+- **seqm calls:** 81 dispatches became 120 seqm calls. TBF requests (with gradients) and
+  centroid requests (without) are separate calls.
+- **Fixed cost dominates:** at ~1.1 s fixed cost per call, about 130 s of the 250 s is
+  per-call overhead, independent of batch size.
+
+Levers, by expected gain at this size:
+1. **Lower seqm's fixed per-call cost.** It dominates even at batch size 1 (seqm side).
+2. **Merge TBF and centroid requests into one seqm call** (gradients for the union of
+   states). That removes about a third of the calls (aims-berry side).
+3. **The process transport.** It recovers up to the 26% idle share, and more as levers 1–2
+   shrink the provider time.
+4. **Fewer dispatches.** Members run out of phase (per-TBF refinements, spawns, spawn
+   backpropagation): 81 dispatches for 20 outer steps.
 
