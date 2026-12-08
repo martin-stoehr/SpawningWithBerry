@@ -524,6 +524,7 @@ class SimulationRunner:
         gradients: bool = True,
         gradient_states: tuple[int, ...] | None = None,
         nac_pairs: tuple[tuple[int, int], ...] | None = None,
+        seed=None,
     ) -> ElectronicStructureRequest:
         properties = {ElectronicProperties.ENERGIES}
         if gradients:
@@ -547,6 +548,8 @@ class SimulationRunner:
             ),
             nac_pairs=nac_pairs,
             nac_gap_threshold=self.config.nac_gap_threshold,
+            # A seed only stands in for a missing history.
+            seed=seed if previous is None else None,
         )
 
     def _evaluate(
@@ -559,6 +562,7 @@ class SimulationRunner:
         gradients: bool = True,
         gradient_states: tuple[int, ...] | None = None,
         nac_pairs: tuple[tuple[int, int], ...] | None = None,
+        seed=None,
     ) -> ElectronicStructureResult:
         request = self._request(
             geometry,
@@ -568,6 +572,7 @@ class SimulationRunner:
             gradients=gradients,
             gradient_states=gradient_states,
             nac_pairs=nac_pairs,
+            seed=seed,
         )
         return self._evaluate_requests([request])[0]
 
@@ -684,6 +689,20 @@ class SimulationRunner:
                             **warning_payload,
                         }
                     )
+        # Provider decisions worth a permanent record (e.g. the active space chosen
+        # for a new basis function); each is a dict with a ``kind``.
+        provider_events = result.metadata.get("provider_events", ())
+        if provider_events:
+            with self.metrics_lock:
+                for event in provider_events:
+                    self.state.events.append(
+                        {
+                            "time": float(request.time),
+                            "active_state": int(request.active_state),
+                            "request_kind": ("tbf" if gradients else "centroid"),
+                            **copy.deepcopy(event),
+                        }
+                    )
         if result.state_overlaps is not None:
             if self._coupling_mode() == "npi":
                 # A provider-certified NPI overlap is the physical
@@ -798,6 +817,8 @@ class SimulationRunner:
                     right.state,
                     self.state.quantum_time,
                     self.centroid_previous.get(self._centroid_pair_key(left, right)),
+                    # A new pair starts from one of its TBFs' electronic states.
+                    seed=right.previous_wavefunction or left.previous_wavefunction,
                     gradients=False,
                     nac_pairs=(
                         ()
@@ -1622,6 +1643,7 @@ class SimulationRunner:
         self,
         child: TrajectoryBasisFunction,
         entry_time: float,
+        seed=None,
     ) -> TrajectoryBasisFunction:
         """Backpropagate a provisional child with local transactional refinement.
 
@@ -1629,7 +1651,8 @@ class SimulationRunner:
         regions that require refined ordinary nuclear steps.  A rejected trial
         must not mutate the accepted child history, so every substep is attempted
         on a private copy and committed only after its endpoint passes the
-        provider's continuity checks.
+        provider's continuity checks.  ``seed`` (the parent's wavefunction) lets the
+        provider start the child on the parent's orbitals/active space.
         """
         if child.electronic is None:
             child.electronic = self._evaluate(
@@ -1639,6 +1662,7 @@ class SimulationRunner:
                 child.previous_wavefunction,
                 gradient_states=(child.state,),
                 nac_pairs=self._trajectory_nac_pairs(child.state),
+                seed=seed,
             )
             child.previous_wavefunction = child.electronic.wavefunction
 
@@ -1723,7 +1747,9 @@ class SimulationRunner:
         # Build the child's missing history back to the threshold-entry time.
         entry_time = candidate.entry_time if candidate.entry_time is not None else candidate.time
         backprop_event_start = len(self.state.events)
-        child = self._backpropagate_spawn_child(child, entry_time)
+        child = self._backpropagate_spawn_child(
+            child, entry_time, seed=parent.previous_wavefunction
+        )
         backprop_events = copy.deepcopy(self.state.events[backprop_event_start:])
 
         snapshot = self.active_spawn_snapshot

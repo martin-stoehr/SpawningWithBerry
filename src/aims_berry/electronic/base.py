@@ -52,6 +52,18 @@ class WavefunctionState:
 
 @dataclasses.dataclass(frozen=True)
 class ElectronicStructureRequest:
+    """One electronic-structure evaluation.
+
+    ``previous`` is the wavefunction of the *same* basis function (TBF or centroid
+    pair) at its last evaluation; providers use it for guesses, root/phase continuity,
+    and continuity gates.  ``seed`` is set only when there is no ``previous``: it is the
+    wavefunction of a *related* basis function at a nearby geometry (the parent TBF for
+    a newly spawned child, one of the two TBFs for a new centroid).  A provider may use
+    it to choose orbitals, an active space, or state labels consistent with that
+    relative, but must not treat it as this basis function's history (no continuity
+    gates against it).  Providers that ignore ``seed`` behave exactly as before.
+    """
+
     atoms: tuple[str, ...]
     atomic_numbers: torch.Tensor
     geometry: torch.Tensor
@@ -63,6 +75,7 @@ class ElectronicStructureRequest:
     gradient_states: tuple[int, ...] | None = None
     nac_pairs: tuple[tuple[int, int], ...] | None = None
     nac_gap_threshold: float | None = None
+    seed: WavefunctionState | None = None
 
     def __post_init__(self) -> None:
         xyz = B.real(self.geometry)

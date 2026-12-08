@@ -1298,3 +1298,70 @@ def test_entry_overlap_rejects_back_spawn_without_mutating_parent(tmp_path):
     assert parent.last_spawn_time == -np.inf
     assert len(runner.state.trajectories) == 2
     assert runner.state.events[-1]["reason"] == "entry_overlap"
+
+
+def test_new_basis_functions_are_seeded_from_their_relatives(tmp_path):
+    """Spawned children and new centroid pairs pass a relative's wavefunction as seed.
+
+    Only the very first evaluation (the initial TBF) has neither a history nor a seed;
+    every other evaluation without ``previous`` names an earlier wavefunction as seed.
+    """
+    xyz = tmp_path / "h.xyz"
+    momenta = tmp_path / "momenta.txt"
+    xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
+    momenta.write_text("185 0 0\n")
+    config = SimulationConfig(
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=1,
+        time_step=1.0,
+        simulation_time=12.0,
+        initial_condition="file",
+        momenta=momenta,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=0.03,
+        population_to_spawn=0.05,
+        spawn_cooldown=100.0,
+        spawn_overlap_max=0.99,
+        max_trajectories=2,
+        norm_tolerance=1e-4,
+        run_directory=tmp_path / "seeded",
+    )
+    log = []
+
+    def recording_provider(request):
+        identifier = f"wf{len(log)}"
+        log.append(
+            {
+                "id": identifier,
+                "previous": None if request.previous is None else request.previous.identifier,
+                "seed": None if request.seed is None else request.seed.identifier,
+                "tbf": ElectronicProperties.GRADIENTS in request.properties,
+            }
+        )
+        return {
+            **localized_coupling_provider(request),
+            "wavefunction": WavefunctionState(identifier),
+        }
+
+    result = run(
+        config, CallableProvider(recording_provider, capabilities=ProviderCapabilities(nacs=True))
+    )
+    assert any(event.get("kind") == "spawn" for event in result.events)
+    fresh = [entry for entry in log if entry["previous"] is None]
+    assert fresh[0] is log[0] and fresh[0]["seed"] is None
+    produced = set()
+    seeded_tbfs = seeded_centroids = 0
+    for entry in log:
+        if entry["previous"] is None and entry is not log[0]:
+            assert entry["seed"] in produced, entry
+            seeded_tbfs += entry["tbf"]
+            seeded_centroids += not entry["tbf"]
+        if entry["previous"] is not None:
+            assert entry["seed"] is None
+        produced.add(entry["id"])
+    assert seeded_tbfs >= 1  # the spawned child
+    assert seeded_centroids >= 1  # the parent-child centroid

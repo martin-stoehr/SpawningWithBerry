@@ -103,6 +103,9 @@ Each request supplies:
   cutoff, so an engine need not calculate unused derivatives;
 - `previous`, an optional provider-owned wavefunction/model-state handle for guesses
   and root tracking.
+- `seed`, set only when `previous` is missing: the handle of a related basis function
+  (the parent of a spawned child, a TBF of a new centroid pair) from which a provider
+  may start orbitals, an active space, or state labels, without treating it as history.
 
 The provider returns atomic-unit arrays with these conventions:
 
