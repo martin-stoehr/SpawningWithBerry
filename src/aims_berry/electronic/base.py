@@ -7,7 +7,9 @@ import enum
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-import numpy as np
+import torch
+
+from .. import backend as B
 
 
 class ElectronicProperties(enum.StrEnum):
@@ -51,8 +53,8 @@ class WavefunctionState:
 @dataclasses.dataclass(frozen=True)
 class ElectronicStructureRequest:
     atoms: tuple[str, ...]
-    atomic_numbers: np.ndarray
-    geometry: np.ndarray
+    atomic_numbers: torch.Tensor
+    geometry: torch.Tensor
     states: tuple[int, ...]
     properties: frozenset[ElectronicProperties]
     active_state: int
@@ -63,11 +65,13 @@ class ElectronicStructureRequest:
     nac_gap_threshold: float | None = None
 
     def __post_init__(self) -> None:
-        xyz = np.asarray(self.geometry, dtype=float)
-        numbers = np.asarray(self.atomic_numbers, dtype=int)
-        if xyz.shape != (len(self.atoms), 3):
+        xyz = B.real(self.geometry)
+        numbers = B.index(self.atomic_numbers, device=xyz.device)
+        object.__setattr__(self, "geometry", xyz)
+        object.__setattr__(self, "atomic_numbers", numbers)
+        if tuple(xyz.shape) != (len(self.atoms), 3):
             raise ValueError("geometry must have shape (natom, 3)")
-        if numbers.shape != (len(self.atoms),):
+        if tuple(numbers.shape) != (len(self.atoms),):
             raise ValueError("atomic_numbers must have shape (natom,)")
         if self.active_state not in self.states:
             raise ValueError("active_state must be requested")
@@ -81,78 +85,124 @@ class ElectronicStructureRequest:
         if self.nac_gap_threshold is not None and self.nac_gap_threshold <= 0:
             raise ValueError("nac_gap_threshold must be positive")
 
+    def numpy(self) -> ElectronicStructureRequest:
+        """Return a view whose arrays are host NumPy copies, for NumPy-native backends."""
+        view = object.__new__(type(self))
+        for field in dataclasses.fields(self):
+            object.__setattr__(view, field.name, getattr(self, field.name))
+        object.__setattr__(view, "geometry", B.to_numpy(self.geometry))
+        object.__setattr__(view, "atomic_numbers", B.to_numpy(self.atomic_numbers))
+        return view
+
+    @property
+    def device(self) -> torch.device:
+        geometry = self.geometry
+        return geometry.device if isinstance(geometry, torch.Tensor) else B.get_device()
+
+
+def _optional(value, convert, device):
+    return None if value is None else convert(value, device=device)
+
 
 @dataclasses.dataclass
 class ElectronicStructureResult:
-    energies: np.ndarray
-    gradients: np.ndarray | None = None
-    nacs: np.ndarray | None = None
-    state_overlaps: np.ndarray | None = None
-    dipoles: np.ndarray | None = None
-    charges: np.ndarray | None = None
+    energies: torch.Tensor
+    gradients: torch.Tensor | None = None
+    nacs: torch.Tensor | None = None
+    state_overlaps: torch.Tensor | None = None
+    dipoles: torch.Tensor | None = None
+    charges: torch.Tensor | None = None
     wavefunction: WavefunctionState | None = None
     metadata: dict[str, Any] = dataclasses.field(default_factory=dict)
-    gradient_mask: np.ndarray | None = None
-    nac_mask: np.ndarray | None = None
+    gradient_mask: torch.Tensor | None = None
+    nac_mask: torch.Tensor | None = None
 
-    def gradient_at_state(self, state_index: int) -> np.ndarray:
-        if self.gradients is None or self.gradient_mask is None or not self.gradient_mask[state_index]:
+    def __post_init__(self) -> None:
+        # Tensors keep their device; NumPy/array-likes land on the simulation device.
+        self.to(None)
+
+    def to(self, device: str | torch.device | None) -> ElectronicStructureResult:
+        """Convert every array field to a tensor on ``device`` (in place) and return ``self``.
+
+        ``device=None`` keeps existing tensors where they are.
+        """
+        self.energies = B.real(self.energies, device=device)
+        self.gradients = _optional(self.gradients, B.real, device)
+        self.nacs = _optional(self.nacs, B.cplx, device)
+        self.state_overlaps = _optional(self.state_overlaps, B.cplx, device)
+        self.dipoles = _optional(self.dipoles, B.real, device)
+        self.charges = _optional(self.charges, B.real, device)
+        self.gradient_mask = _optional(self.gradient_mask, B.boolean, device)
+        self.nac_mask = _optional(self.nac_mask, B.boolean, device)
+        return self
+
+    def gradient_at_state(self, state_index: int) -> torch.Tensor:
+        if (
+            self.gradients is None
+            or self.gradient_mask is None
+            or not bool(self.gradient_mask[state_index])
+        ):
             raise ElectronicStructureError(f"gradient for state index {state_index} is unavailable")
         return self.gradients[state_index]
 
-    def nac_between(self, bra_index: int, ket_index: int) -> np.ndarray:
-        if self.nacs is None or self.nac_mask is None or not self.nac_mask[bra_index, ket_index]:
+    def nac_between(self, bra_index: int, ket_index: int) -> torch.Tensor:
+        if (
+            self.nacs is None
+            or self.nac_mask is None
+            or not bool(self.nac_mask[bra_index, ket_index])
+        ):
             raise ElectronicStructureError(
                 f"NAC for state indices ({bra_index}, {ket_index}) is unavailable"
             )
         return self.nacs[bra_index, ket_index]
 
-    def validate(self, request: ElectronicStructureRequest, atol: float = 1.0e-8) -> "ElectronicStructureResult":
+    def validate(
+        self, request: ElectronicStructureRequest, atol: float = 1.0e-8
+    ) -> ElectronicStructureResult:
         nstate, natom = len(request.states), len(request.atoms)
-        self.energies = np.asarray(self.energies, dtype=float)
-        if self.energies.shape != (nstate,):
+        device = request.device
+        self.to(device)
+        if tuple(self.energies.shape) != (nstate,):
             raise ElectronicStructureError(f"energies must have shape {(nstate,)}")
-        if not np.all(np.isfinite(self.energies)):
+        if not bool(torch.all(torch.isfinite(self.energies))):
             raise ElectronicStructureError("energies contain non-finite values")
         if self.gradients is not None:
-            self.gradients = np.asarray(self.gradients, dtype=float)
-            if self.gradients.shape != (nstate, natom, 3):
+            if tuple(self.gradients.shape) != (nstate, natom, 3):
                 raise ElectronicStructureError(f"gradients must have shape {(nstate, natom, 3)}")
             if self.gradient_mask is None:
-                self.gradient_mask = np.ones(nstate, dtype=bool)
-            self.gradient_mask = np.asarray(self.gradient_mask, dtype=bool)
-            if self.gradient_mask.shape != (nstate,):
+                self.gradient_mask = torch.ones(nstate, dtype=torch.bool, device=device)
+            if tuple(self.gradient_mask.shape) != (nstate,):
                 raise ElectronicStructureError(f"gradient_mask must have shape {(nstate,)}")
-            if not np.all(np.isfinite(self.gradients[self.gradient_mask])):
+            if not bool(torch.all(torch.isfinite(self.gradients[self.gradient_mask]))):
                 raise ElectronicStructureError("requested gradients contain non-finite values")
         if self.nacs is not None:
-            self.nacs = np.asarray(self.nacs, dtype=np.complex128)
-            if self.nacs.shape != (nstate, nstate, natom, 3):
+            if tuple(self.nacs.shape) != (nstate, nstate, natom, 3):
                 raise ElectronicStructureError(f"nacs must have shape {(nstate, nstate, natom, 3)}")
-            if not np.all(np.isfinite(self.nacs)):
+            if not bool(torch.all(torch.isfinite(self.nacs))):
                 raise ElectronicStructureError("NACs contain non-finite values")
             if self.nac_mask is None:
-                self.nac_mask = np.ones((nstate, nstate), dtype=bool)
-                np.fill_diagonal(self.nac_mask, False)
-            self.nac_mask = np.asarray(self.nac_mask, dtype=bool)
-            if self.nac_mask.shape != (nstate, nstate):
+                self.nac_mask = ~torch.eye(nstate, dtype=torch.bool, device=device)
+            if tuple(self.nac_mask.shape) != (nstate, nstate):
                 raise ElectronicStructureError(f"nac_mask must have shape {(nstate, nstate)}")
-            if not np.array_equal(self.nac_mask, self.nac_mask.T):
+            if not bool(torch.equal(self.nac_mask, self.nac_mask.T)):
                 raise ElectronicStructureError("nac_mask must be symmetric")
-            residual = self.nacs + self.nacs.swapaxes(0, 1).conj()
-            if np.linalg.norm(residual) > atol * max(1.0, np.linalg.norm(self.nacs)):
-                raise ElectronicStructureError("NAC tensor is not anti-Hermitian in its state indices")
-        if self.state_overlaps is not None:
-            self.state_overlaps = np.asarray(self.state_overlaps, dtype=np.complex128)
-            if self.state_overlaps.shape != (nstate, nstate):
-                raise ElectronicStructureError(f"state_overlaps must have shape {(nstate, nstate)}")
+            residual = self.nacs + self.nacs.transpose(0, 1).conj()
+            norms = torch.stack(
+                (torch.linalg.norm(residual), torch.linalg.norm(self.nacs))
+            ).tolist()
+            if norms[0] > atol * max(1.0, norms[1]):
+                raise ElectronicStructureError(
+                    "NAC tensor is not anti-Hermitian in its state indices"
+                )
+        if self.state_overlaps is not None and tuple(self.state_overlaps.shape) != (nstate, nstate):
+            raise ElectronicStructureError(f"state_overlaps must have shape {(nstate, nstate)}")
         requested = request.properties
         if ElectronicProperties.GRADIENTS in requested:
             if self.gradients is None:
                 raise ElectronicStructureError("provider omitted requested gradients")
             required = request.gradient_states or request.states
             indices = [request.states.index(state) for state in required]
-            if not np.all(self.gradient_mask[indices]):
+            if not bool(torch.all(self.gradient_mask[indices])):
                 raise ElectronicStructureError("provider omitted a requested state gradient")
         if ElectronicProperties.NACS in requested:
             if self.nacs is None:
@@ -160,14 +210,17 @@ class ElectronicStructureResult:
             pairs = request.nac_pairs
             if pairs is None:
                 pairs = tuple(
-                    (bra, ket) for offset, bra in enumerate(request.states)
-                    for ket in request.states[offset + 1:]
+                    (bra, ket)
+                    for offset, bra in enumerate(request.states)
+                    for ket in request.states[offset + 1 :]
                 )
+            energies = self.energies.tolist()
+            mask = self.nac_mask.tolist()
             for bra, ket in pairs:
                 i, j = request.states.index(bra), request.states.index(ket)
-                gap = abs(self.energies[i] - self.energies[j])
+                gap = abs(energies[i] - energies[j])
                 screened = request.nac_gap_threshold is not None and gap > request.nac_gap_threshold
-                if not screened and not self.nac_mask[i, j]:
+                if not screened and not mask[i][j]:
                     raise ElectronicStructureError("provider omitted a requested NAC pair")
         if ElectronicProperties.STATE_OVERLAPS in requested and self.state_overlaps is None:
             raise ElectronicStructureError("provider omitted requested state overlaps")
@@ -178,6 +231,29 @@ class ElectronicStructureError(RuntimeError):
     def __init__(self, message: str, *, retryable: bool = False):
         super().__init__(message)
         self.retryable = retryable
+
+    def __reduce__(self):
+        # Keep keyword state (retryable, refinement flags) across process boundaries.
+        return (_rebuild_error, (type(self), str(self), dict(self.__dict__)))
+
+
+def _rebuild_error(cls, message, state):
+    error = cls.__new__(cls)
+    RuntimeError.__init__(error, message)
+    error.__dict__.update(state)
+    return error
+
+
+def request_on_device(request: ElectronicStructureRequest, device) -> ElectronicStructureRequest:
+    """The same request with its tensors on ``device``."""
+    device = torch.device(device)
+    if isinstance(request.geometry, torch.Tensor) and request.geometry.device == device:
+        return request
+    return dataclasses.replace(
+        request,
+        geometry=B.real(request.geometry, device=device),
+        atomic_numbers=B.index(request.atomic_numbers, device=device),
+    )
 
 
 class ProviderCapabilityError(ElectronicStructureError):
@@ -198,6 +274,28 @@ class ElectronicStructureProvider(Protocol):
 
 class BaseProvider:
     capabilities = ProviderCapabilities()
+
+    def evaluate_batch(
+        self,
+        requests: list[ElectronicStructureRequest],
+        *,
+        return_exceptions: bool = False,
+    ) -> list[ElectronicStructureResult | ElectronicStructureError]:
+        """Evaluate several independent requests.
+
+        The default evaluates them one by one; batched backends (e.g. seqm) override
+        this to run all requests in one device call.  With ``return_exceptions`` a
+        failing request yields its :class:`ElectronicStructureError` in place.
+        """
+        outputs: list[ElectronicStructureResult | ElectronicStructureError] = []
+        for request in requests:
+            try:
+                outputs.append(self.evaluate(request))
+            except ElectronicStructureError as exc:
+                if not return_exceptions:
+                    raise
+                outputs.append(exc)
+        return outputs
 
     def dump_state(self, directory: Path) -> dict[str, Any]:
         return {}

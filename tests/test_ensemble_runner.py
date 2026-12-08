@@ -53,9 +53,7 @@ def test_member_failure_is_quarantined_without_stopping_siblings(tmp_path, monke
     durations, failures = module._run_batch(args, [1, 2], workers=1)
     assert len(durations) == 1
     assert [item["seed"] for item in failures] == [1]
-    status = json.loads(
-        (tmp_path / "run-ensemble/ensemble-status.json").read_text()
-    )
+    status = json.loads((tmp_path / "run-ensemble/ensemble-status.json").read_text())
     assert status["active_seeds"] == []
     assert status["completed_seeds"] == [2]
     assert [item["seed"] for item in status["failed_members"]] == [1]

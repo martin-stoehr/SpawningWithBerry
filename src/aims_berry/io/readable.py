@@ -7,8 +7,9 @@ import json
 import os
 import shutil
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import h5py
 import numpy as np
@@ -22,8 +23,7 @@ def _text(value: Any) -> str:
 
 def _safe_filename(value: str) -> str:
     safe = "".join(
-        character if character.isalnum() or character in "-_." else "_"
-        for character in value
+        character if character.isalnum() or character in "-_." else "_" for character in value
     ).strip(".")
     return safe or "tbf"
 
@@ -193,19 +193,39 @@ def _append_frame(root: Path, group: h5py.Group, atoms: tuple[str, ...]) -> None
         finite_gaps = gaps[np.isfinite(gaps)]
     else:
         finite_gaps = np.asarray([])
-    retained = group["retained_overlap_eigenvalues"][:] if "retained_overlap_eigenvalues" in group else np.asarray([])
+    retained = (
+        group["retained_overlap_eigenvalues"][:]
+        if "retained_overlap_eigenvalues" in group
+        else np.asarray([])
+    )
     population_sum = float(np.sum(populations))
     quantum_headers = (
-        "step", "time_au", "time_fs", "metric_norm", "state_population_sum",
-        "quantum_energy_hartree", "quantum_reference_hartree",
-        "quantum_drift_hartree", "raw_norm_before", "raw_norm_after",
-        "quantum_substeps", "coefficient_error", "metric_residual",
-        "minimum_gap_hartree", "maximum_projected_coupling_au", "tbf_count",
-        "minimum_retained_overlap_eigenvalue", "hermiticity_residual",
+        "step",
+        "time_au",
+        "time_fs",
+        "metric_norm",
+        "state_population_sum",
+        "quantum_energy_hartree",
+        "quantum_reference_hartree",
+        "quantum_drift_hartree",
+        "raw_norm_before",
+        "raw_norm_after",
+        "quantum_substeps",
+        "coefficient_error",
+        "metric_residual",
+        "minimum_gap_hartree",
+        "maximum_projected_coupling_au",
+        "tbf_count",
+        "minimum_retained_overlap_eigenvalue",
+        "hermiticity_residual",
         "nuclear_time_step_au",
     )
     quantum_row = (
-        step, time_au, time_fs, _value(group.attrs.get("metric_norm")), population_sum,
+        step,
+        time_au,
+        time_fs,
+        _value(group.attrs.get("metric_norm")),
+        population_sum,
         _value(group.attrs.get("quantum_energy")),
         _value(group.attrs.get("quantum_energy_reference")),
         _value(group.attrs.get("quantum_energy_drift")),
@@ -216,7 +236,8 @@ def _append_frame(root: Path, group: h5py.Group, atoms: tuple[str, ...]) -> None
         _value(group.attrs.get("metric_compatibility_residual")),
         float(np.min(finite_gaps)) if finite_gaps.size else float("nan"),
         float(np.max(finite_couplings)) if finite_couplings.size else float("nan"),
-        len(labels), float(np.min(retained)) if retained.size else float("nan"),
+        len(labels),
+        float(np.min(retained)) if retained.size else float("nan"),
         _value(group.attrs.get("hamiltonian_hermiticity_residual")),
         _value(group.attrs.get("nuclear_time_step")),
     )
@@ -229,8 +250,8 @@ def _append_frame(root: Path, group: h5py.Group, atoms: tuple[str, ...]) -> None
     drifts = group["classical_energy_drift"][:]
     gradient_mask = group["gradient_mask"][:] if "gradient_mask" in group else None
     nac_mask = group["nac_mask"][:] if "nac_mask" in group else None
-    gradients = group["gradients"] if "gradients" in group else None
-    nacs = group["nacs"] if "nacs" in group else None
+    gradients = group.get("gradients")
+    nacs = group.get("nacs")
 
     for index, (label, identifier, parent, state) in enumerate(
         zip(labels, identifiers, parents, states, strict=True)
@@ -240,22 +261,46 @@ def _append_frame(root: Path, group: h5py.Group, atoms: tuple[str, ...]) -> None
         if not directory.exists():
             _append_csv(
                 index_path,
-                ("identifier", "label", "parent_identifier", "birth_step", "birth_time_au", "initial_state", "directory"),
+                (
+                    "identifier",
+                    "label",
+                    "parent_identifier",
+                    "birth_step",
+                    "birth_time_au",
+                    "initial_state",
+                    "directory",
+                ),
                 ((identifier, label, parent, step, time_au, int(state), directory.name),),
             )
         energy_headers = (
-            "step", "time_au", "time_fs", "active_state",
-            "kinetic_hartree", "active_potential_hartree", "classical_total_hartree",
-            "classical_reference_hartree", "classical_drift_hartree",
+            "step",
+            "time_au",
+            "time_fs",
+            "active_state",
+            "kinetic_hartree",
+            "active_potential_hartree",
+            "classical_total_hartree",
+            "classical_reference_hartree",
+            "classical_drift_hartree",
             *(f"electronic_state_{number}_hartree" for number in range(energies.shape[1])),
         )
         _append_csv(
             directory / "energies.csv",
             energy_headers,
-            ((
-                step, time_au, time_fs, int(state), kinetic[index], potential[index],
-                total[index], references[index], drifts[index], *energies[index].tolist(),
-            ),),
+            (
+                (
+                    step,
+                    time_au,
+                    time_fs,
+                    int(state),
+                    kinetic[index],
+                    potential[index],
+                    total[index],
+                    references[index],
+                    drifts[index],
+                    *energies[index].tolist(),
+                ),
+            ),
         )
 
         coordinate_headers: list[str] = []
@@ -270,30 +315,57 @@ def _append_frame(root: Path, group: h5py.Group, atoms: tuple[str, ...]) -> None
         _append_csv(
             directory / "phase_space.csv",
             (
-                "step", "time_au", "time_fs", "active_state", "amplitude_real",
-                "amplitude_imag", "coefficient_abs2", "gross_tbf_population",
+                "step",
+                "time_au",
+                "time_fs",
+                "active_state",
+                "amplitude_real",
+                "amplitude_imag",
+                "coefficient_abs2",
+                "gross_tbf_population",
                 *coordinate_headers,
             ),
-            ((
-                step, time_au, time_fs, int(state), amplitudes[index].real,
-                amplitudes[index].imag, abs(amplitudes[index]) ** 2,
-                gross_tbf_populations[index], *coordinate_values,
-            ),),
+            (
+                (
+                    step,
+                    time_au,
+                    time_fs,
+                    int(state),
+                    amplitudes[index].real,
+                    amplitudes[index].imag,
+                    abs(amplitudes[index]) ** 2,
+                    gross_tbf_populations[index],
+                    *coordinate_values,
+                ),
+            ),
         )
 
         if couplings is not None:
             coupling_rows = []
             for target, coupling in enumerate(couplings[index]):
                 if np.isfinite(coupling):
-                    coupling_rows.append((
-                        step, time_au, time_fs, int(state), target,
-                        coupling.real, coupling.imag, abs(coupling),
-                    ))
+                    coupling_rows.append(
+                        (
+                            step,
+                            time_au,
+                            time_fs,
+                            int(state),
+                            target,
+                            coupling.real,
+                            coupling.imag,
+                            abs(coupling),
+                        )
+                    )
             _append_csv(
                 directory / "couplings.csv",
                 (
-                    "step", "time_au", "time_fs", "active_state", "target_state",
-                    "projected_coupling_real_au", "projected_coupling_imag_au",
+                    "step",
+                    "time_au",
+                    "time_fs",
+                    "active_state",
+                    "target_state",
+                    "projected_coupling_real_au",
+                    "projected_coupling_imag_au",
                     "projected_coupling_abs_au",
                 ),
                 coupling_rows,
@@ -302,16 +374,30 @@ def _append_frame(root: Path, group: h5py.Group, atoms: tuple[str, ...]) -> None
         derivative_rows = []
         if gradients is not None and gradient_mask is not None:
             for gradient_state in np.flatnonzero(gradient_mask[index]):
-                derivative_rows.append((
-                    step, time_au, time_fs, "gradient", int(gradient_state), "",
-                    float(np.linalg.norm(gradients[index, gradient_state])),
-                ))
+                derivative_rows.append(
+                    (
+                        step,
+                        time_au,
+                        time_fs,
+                        "gradient",
+                        int(gradient_state),
+                        "",
+                        float(np.linalg.norm(gradients[index, gradient_state])),
+                    )
+                )
         if nacs is not None and nac_mask is not None:
             for left, right in np.argwhere(nac_mask[index]):
-                derivative_rows.append((
-                    step, time_au, time_fs, "nac", int(left), int(right),
-                    float(np.linalg.norm(nacs[index, left, right])),
-                ))
+                derivative_rows.append(
+                    (
+                        step,
+                        time_au,
+                        time_fs,
+                        "nac",
+                        int(left),
+                        int(right),
+                        float(np.linalg.norm(nacs[index, left, right])),
+                    )
+                )
         _append_csv(
             directory / "derivative_norms.csv",
             ("step", "time_au", "time_fs", "kind", "state_i", "state_j", "norm_au"),
@@ -328,11 +414,17 @@ def _write_events(root: Path, events: list[dict[str, Any]]) -> None:
     for event in events:
         if event.get("kind") not in {"spawn", "failed_spawn"}:
             continue
-        spawn_rows.append((
-            event.get("time", ""), event.get("kind", ""), event.get("parent", ""),
-            event.get("child", ""), event.get("target_state", ""),
-            event.get("coupling", ""), event.get("reason", ""),
-        ))
+        spawn_rows.append(
+            (
+                event.get("time", ""),
+                event.get("kind", ""),
+                event.get("parent", ""),
+                event.get("child", ""),
+                event.get("target_state", ""),
+                event.get("coupling", ""),
+                event.get("reason", ""),
+            )
+        )
     _write_csv(
         root / "spawns.csv",
         ("time_au", "kind", "parent", "child", "target_state", "coupling", "reason"),
@@ -344,8 +436,11 @@ def _write_status(root: Path, handle: h5py.File, names: list[str]) -> None:
     version = {
         key: _value(handle.attrs[key])
         for key in (
-            "aims_berry_version", "aims_berry_last_update", "aims_berry_commit",
-            "aims_berry_dirty", "aims_berry_source",
+            "aims_berry_version",
+            "aims_berry_last_update",
+            "aims_berry_commit",
+            "aims_berry_dirty",
+            "aims_berry_source",
         )
         if key in handle.attrs
     }
@@ -358,14 +453,16 @@ def _write_status(root: Path, handle: h5py.File, names: list[str]) -> None:
     }
     if names:
         group = handle[f"steps/{names[-1]}"]
-        payload.update({
-            "tbf_count": len(group["states"]),
-            "states": group["states"][:].astype(int).tolist(),
-            "populations": group["populations"][:].tolist(),
-            "metric_norm": _value(group.attrs.get("metric_norm")),
-            "quantum_energy_hartree": _value(group.attrs.get("quantum_energy")),
-            "quantum_energy_drift_hartree": _value(group.attrs.get("quantum_energy_drift")),
-        })
+        payload.update(
+            {
+                "tbf_count": len(group["states"]),
+                "states": group["states"][:].astype(int).tolist(),
+                "populations": group["populations"][:].tolist(),
+                "metric_norm": _value(group.attrs.get("metric_norm")),
+                "quantum_energy_hartree": _value(group.attrs.get("quantum_energy")),
+                "quantum_energy_drift_hartree": _value(group.attrs.get("quantum_energy_drift")),
+            }
+        )
     _atomic_text(root / "run_status.json", json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
@@ -439,13 +536,11 @@ def export_readable_history(
         try:
             if not exported:
                 _write_readme(root)
-            for name in names[len(exported):]:
+            for name in names[len(exported) :]:
                 _append_frame(root, handle[f"steps/{name}"], atoms)
             events: list[dict[str, Any]] = []
             if names:
-                events = json.loads(
-                    handle[f"steps/{names[-1]}"].attrs.get("events_json", "[]")
-                )
+                events = json.loads(handle[f"steps/{names[-1]}"].attrs.get("events_json", "[]"))
             _write_events(root, events)
             _write_status(root, handle, names)
             _atomic_text(

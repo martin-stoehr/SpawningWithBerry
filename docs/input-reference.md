@@ -37,7 +37,7 @@ Numerical/storage controls include `regularization_threshold`, `overlap_threshol
 `pair_overlap_threshold`, `energy_tolerance`, `quantum_energy_policy`,
 `classical_energy_tolerance`, `adaptive_classical_timestep`,
 `output_every`, `write_readable`, `write_xyz`, `electronic_retries`,
-`checkpoint_keep`, and `run_directory`. `write_readable` defaults to `true` and
+`checkpoint_keep`, `run_directory`, and `device`. `write_readable` defaults to `true` and
 maintains a live `run_directory/readable/` mirror of committed frames. It contains
 coherent state populations, quantum/norm diagnostics, per-TBF absolute and classical
 energies, complex coefficients, Cartesian positions and momenta, projected
@@ -48,10 +48,49 @@ rollback or replay commit, so it never exposes provisional replay frames. Set
 `write_readable false` only when the additional filesystem writes are unwanted.
 Every tabular CSV has a matching space-delimited `.dat` file with a `#` header;
 whitespace-containing text fields are quoted.
+`electronic_device` (default: `device`) is where the electronic-structure provider
+runs; with `device cpu` and `electronic_device cuda` the dynamics' small tensors stay on
+the CPU and only requests and results cross to the GPU.
+`device` selects where all dynamical tensors live: `cpu` (default), `cuda`, or
+`cuda:N`. Everything is `float64`/`complex128` torch tensors on that device;
+checkpoints and histories store host arrays only, so `aims-berry restart CHECKPOINT
+--device cpu` (or `restart_from_checkpoint(..., device=...)`) resumes a run on a
+different device. Cross-device continuations agree with an uninterrupted run to
+floating-point roundoff, not bitwise.
 `write_xyz true` writes one Angstrom XYZ file per TBF under
 `run_directory/geometries/step-<frame>/` whenever a committed HDF5 frame is
 written; its cadence therefore follows `output_every`. Replay-staged frames are
 not exported.
+`tbf_phase` sets the phase gamma of each frozen Gaussian
+`g = prod (2a/pi)^(1/4) exp(-a(x-R)^2 + ip(x-R) + i gamma/ndof)`. `frozen` keeps gamma
+fixed, so each TBF's kinetic and potential energy stays in the diagonal
+of `H - i tau`; after spawning the TBFs then rotate against each other at rates set by
+their energy differences, and the coefficient propagator needs many substeps.
+`lagrangian` (default) integrates `gamma_dot = sum p^2/2m - E_state - sum a/2m`
+(trapezoidal, along every velocity-Verlet step and substep). This cancels the diagonal
+of `H - i tau` exactly at every endpoint; amplitudes then change only through
+couplings, and the coefficient propagator needs one to two orders of magnitude fewer
+substeps (ethylene with spawning: 115266 -> 1670 Cayley substeps over 1000 au). The
+couplings between TBFs then carry the rotating factors `exp(i(gamma_j - gamma_i))`;
+the Cayley integrator interpolates the endpoint matrices without these factors and
+restores them at every substep from a cubic Hermite `gamma(t)`, and removes
+`Re<H - i tau>` rather than `<H>` as the global energy reference. Both choices represent
+the same wavefunction and give the same results to the coefficient tolerance
+(ethylene and PySpawn-cone populations agree to 2e-6). Spawned children inherit their
+parent's phase. Checkpoints written before `tbf_phase` and `nuclear_substepping`
+existed restart with their original behaviour (`frozen`, `global`). The `rk45`
+integrator forms its constant midpoint generator the same phase-aware way.
+`nuclear_substepping` chooses how a rejected velocity-Verlet step is refined.
+`global` restores the whole outer step and retries every TBF and the
+quantum step at half the nuclear step, as described below. `tbf` (default) keeps the
+outer step: every TBF that fails a refinable electronic continuity check or the
+classical-energy gate halves only its own substep (down to
+`minimum_nuclear_time_step`) and retries from its last accepted point, while all
+TBFs still short of the outer endpoint are evaluated together in one batched
+electronic call per pass. Centroids, coupling-region entry, and the quantum step
+remain synchronized at the outer step (their failures still refine globally). Each
+per-TBF refinement is logged as a `tbf_step_refinement` event. Without failures both
+modes give identical results.
 `classical_energy_tolerance` optionally imposes a per-TBF energy-drift gate; when
 omitted it inherits `energy_tolerance`. With the default
 `adaptive_classical_timestep true` and `classical_energy_policy error`, a rejected
@@ -100,3 +139,51 @@ NACs, propagation times, and all provider requests/results are in atomic units.
 `gaussian_widths` and `nuclear_masses` accept either one value per atom or three
 Cartesian values per atom; explicit masses are principally useful for analytic
 models and exact cross-engine fixtures.
+
+## Ensembles of initial conditions
+
+`ensemble_seeds` turns an input into an ensemble: one independent AIMS simulation per
+seed (each its own Wigner sample, `random_seed`), written to `run_directory/seed-<seed>`.
+Seeds are `FIRST:STOP` (STOP exclusive), comma-separated values, or both
+(`ensemble_seeds 87062:87074` or `ensemble_seeds 1,4,9`).
+
+- **How members run.** `ensemble_transport` chooses how members share the
+  electronic-structure provider:
+  - `serial` runs them one after another.
+  - `auto` (default) selects `processes` when the electronic structure runs on a GPU
+    (`electronic_device`, or `device` if that is unset) and `threads` otherwise.
+  - `threads` runs every member in its own thread. One dispatcher sends all
+    pending requests to the provider as one batch once every running member waits for
+    electronic structure, or after `ensemble_max_wait` seconds (default 1.0).
+  - `processes` runs the members as threads inside `ensemble_cpu_workers` worker
+    processes on the CPU. The provider runs in the main process on `electronic_device`
+    (set `device cpu` and `electronic_device cuda`); only the main process initializes
+    CUDA. Members' Python work then runs in parallel across workers.
+- **Resource limits** for `processes`:
+  - `ensemble_member_threads` limits torch/BLAS threads per worker, and
+    `ensemble_server_threads` those of the provider process (both default 1).
+  - The run uses `ensemble_cpu_workers + 1` processes and about
+    `ensemble_cpu_workers * ensemble_member_threads + ensemble_server_threads` compute
+    threads, however many members it has.
+  - The default worker count fills the CPUs this process may use (`SLURM_CPUS_PER_TASK`,
+    otherwise the affinity mask), capped at 16. Request more workers explicitly.
+  - Explicit values that oversubscribe these CPUs are used but warned about.
+- **What stays the same.** Each member's trajectory, checkpoints, and output are the same
+  as for a solo run; failures stay per member.
+
+```bash
+aims-berry run aims.in                                  # runs the ensemble of the input
+aims-berry ensemble aims.in --seeds 87062:87070 --transport serial --max-wait 2
+aims-berry ensemble aims.in --restart                   # resume every member's checkpoint
+aims-berry ensemble aims.in --transport processes --cpu-workers 8 --member-threads 1 --server-threads 4
+```
+
+```python
+from aims_berry import load_config, run_ensemble
+
+result = run_ensemble("aims.in")                 # or run_ensemble(load_config("aims.in"))
+print(result.failed, result.requests_per_call)
+```
+
+`run_ensemble` also takes a list of plain configs (`aims_berry.ensemble.member_configs`)
+and an explicit `provider` shared by all members.

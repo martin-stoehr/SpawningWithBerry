@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.linalg import expm
 from scipy.integrate import solve_ivp
+from scipy.linalg import expm
 
+from aims_berry.backend import to_numpy
 from aims_berry.core import MatrixSet
 from aims_berry.dynamics import adaptive_cayley_step, metric_norm
 
-
-PHYSICAL_HAMILTONIAN = np.asarray(
-    [[0.08, 0.035], [0.035, -0.03]], dtype=np.complex128
-)
+PHYSICAL_HAMILTONIAN = np.asarray([[0.08, 0.035], [0.035, -0.03]], dtype=np.complex128)
 
 
 def _phase_aligned_error(reference, trial, overlap):
+    reference, trial, overlap = map(to_numpy, (reference, trial, overlap))
     inner = np.vdot(reference, overlap @ trial)
     aligned = trial * np.exp(-1j * np.angle(inner))
     difference = aligned - reference
@@ -25,22 +24,30 @@ def _phase_aligned_error(reference, trial, overlap):
 def _basis(time):
     angle = 0.025 * time + 0.0004 * time**2
     angle_dot = 0.025 + 0.0008 * time
-    exponents = np.asarray([
-        0.20 * np.sin(0.07 * time),
-        -0.15 * np.sin(0.05 * time),
-    ])
-    exponent_dots = np.asarray([
-        0.014 * np.cos(0.07 * time),
-        -0.0075 * np.cos(0.05 * time),
-    ])
-    rotation = np.asarray([
-        [np.cos(angle), -np.sin(angle)],
-        [np.sin(angle), np.cos(angle)],
-    ])
-    rotation_dot = angle_dot * np.asarray([
-        [-np.sin(angle), -np.cos(angle)],
-        [np.cos(angle), -np.sin(angle)],
-    ])
+    exponents = np.asarray(
+        [
+            0.20 * np.sin(0.07 * time),
+            -0.15 * np.sin(0.05 * time),
+        ]
+    )
+    exponent_dots = np.asarray(
+        [
+            0.014 * np.cos(0.07 * time),
+            -0.0075 * np.cos(0.05 * time),
+        ]
+    )
+    rotation = np.asarray(
+        [
+            [np.cos(angle), -np.sin(angle)],
+            [np.sin(angle), np.cos(angle)],
+        ]
+    )
+    rotation_dot = angle_dot * np.asarray(
+        [
+            [-np.sin(angle), -np.cos(angle)],
+            [np.cos(angle), -np.sin(angle)],
+        ]
+    )
     scaling = np.diag(np.exp(exponents))
     scaling_dot = np.diag(np.exp(exponents) * exponent_dots)
     return rotation @ scaling, rotation_dot @ scaling + rotation @ scaling_dot
@@ -63,16 +70,14 @@ def _exact_moving_coefficients(time, initial):
 
 
 def _pyspawn_full_diagonal_step(coefficients, start, end, dt):
-    result = coefficients.copy()
+    result = to_numpy(coefficients).copy()
     for matrices in (start, end):
         effective = np.linalg.solve(
-            matrices.overlap,
-            matrices.hamiltonian - 1j * matrices.sdot,
+            to_numpy(matrices.overlap),
+            to_numpy(matrices.hamiltonian - 1j * matrices.sdot),
         )
         eigenvalues, eigenvectors = np.linalg.eig(-0.5j * dt * effective)
-        result = eigenvectors @ (
-            np.exp(eigenvalues) * np.linalg.solve(eigenvectors, result)
-        )
+        result = eigenvectors @ (np.exp(eigenvalues) * np.linalg.solve(eigenvectors, result))
     return result
 
 
@@ -80,9 +85,7 @@ def test_cayley_crushes_exact_full_diagonal_rabi_reference():
     """For constant H, full diagonalization is the exact reference solution."""
 
     initial = np.asarray([1.0, 0.0], dtype=np.complex128)
-    matrices = MatrixSet(
-        np.eye(2), PHYSICAL_HAMILTONIAN, np.zeros((2, 2))
-    )
+    matrices = MatrixSet(np.eye(2), PHYSICAL_HAMILTONIAN, np.zeros((2, 2)))
     duration = 10.0
     exact = expm(-1j * PHYSICAL_HAMILTONIAN * duration) @ initial
     result = adaptive_cayley_step(
@@ -129,15 +132,11 @@ def test_moving_nonorthogonal_reference_converges_without_renormalization():
                 min_time_step=dt / 4096.0,
             )
             cayley = result.amplitudes
-            full_diagonal = _pyspawn_full_diagonal_step(
-                full_diagonal, start, end, dt
-            )
+            full_diagonal = _pyspawn_full_diagonal_step(full_diagonal, start, end, dt)
             time += dt
         errors.append(_phase_aligned_error(exact, cayley, final_metric))
         assert abs(metric_norm(cayley, final_metric) - 1.0) < 1.0e-9
-        full_diagonal_norm_errors.append(
-            abs(metric_norm(full_diagonal, final_metric) - 1.0)
-        )
+        full_diagonal_norm_errors.append(abs(metric_norm(full_diagonal, final_metric) - 1.0))
 
     # Endpoint interpolation is second order: halving the outer step should
     # reduce the exact physical-state error by approximately four.
@@ -182,15 +181,11 @@ def test_adaptive_cayley_crushes_endpoint_diagonalization_at_avoided_crossing():
             norm_tolerance=1.0e-10,
             min_time_step=dt / 4096.0,
         ).amplitudes
-        full_diagonal = _pyspawn_full_diagonal_step(
-            full_diagonal, start, end, dt
-        )
+        full_diagonal = _pyspawn_full_diagonal_step(full_diagonal, start, end, dt)
         time += dt
 
     cayley_error = _phase_aligned_error(exact, cayley, np.eye(2))
-    full_diagonal_error = _phase_aligned_error(
-        exact, full_diagonal, np.eye(2)
-    )
+    full_diagonal_error = _phase_aligned_error(exact, full_diagonal, np.eye(2))
     assert cayley_error < 2.0e-7
     assert full_diagonal_error > 1.0e-3
     assert cayley_error < full_diagonal_error / 10_000.0

@@ -9,7 +9,6 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-
 ROOT = Path(__file__).resolve().parent
 PYSPAWN = ROOT / "run-pyspawn-harmonized-fulldiag" / "sim.hdf5"
 PYSPAWN_PRISTINE = ROOT / "run-pyspawn-pristine-fulldiag" / "sim.hdf5"
@@ -36,14 +35,14 @@ def _pyspawn_series(path: Path) -> dict:
         states: list[list[int]] = []
         for frame, ntraj in enumerate(count):
             frame_labels = _text(sim["labels_this_step"][frame]).split(",")
-            frame_states = [int(value) for value in _text(
-                sim["istates_this_step"][frame]
-            ).split(",")]
+            frame_states = [
+                int(value) for value in _text(sim["istates_this_step"][frame]).split(",")
+            ]
             labels.append(frame_labels)
             states.append(frame_states)
             coefficients = sim["qm_amplitudes"][frame, :ntraj]
-            overlap = sim["S"][frame, :ntraj * ntraj].reshape(ntraj, ntraj)
-            hamiltonian = sim["H"][frame, :ntraj * ntraj].reshape(ntraj, ntraj)
+            overlap = sim["S"][frame, : ntraj * ntraj].reshape(ntraj, ntraj)
+            hamiltonian = sim["H"][frame, : ntraj * ntraj].reshape(ntraj, ntraj)
             projected = np.real(np.conjugate(coefficients) * (overlap @ coefficients))
             amplitude_magnitudes[frame, :ntraj] = np.abs(coefficients)
             tbf_populations[frame, :ntraj] = projected
@@ -52,9 +51,9 @@ def _pyspawn_series(path: Path) -> dict:
             norms[frame] = float(np.real(np.vdot(coefficients, overlap @ coefficients)))
             if abs(norms[frame]) > 1.0e-14:
                 physical_h = hamiltonian - ENERGY_SHIFT * overlap
-                qenergy[frame] = float(np.real(
-                    np.vdot(coefficients, physical_h @ coefficients) / norms[frame]
-                ))
+                qenergy[frame] = float(
+                    np.real(np.vdot(coefficients, physical_h @ coefficients) / norms[frame])
+                )
         return {
             "time": time,
             "count": count,
@@ -77,9 +76,7 @@ def _swb_series(path: Path) -> dict:
         count = np.asarray([len(steps[name]["states"]) for name in names], dtype=int)
         populations = np.asarray([steps[name]["populations"][:] for name in names])
         norm = np.asarray([steps[name].attrs["metric_norm"] for name in names])
-        qenergy = np.asarray([
-            steps[name].attrs.get("quantum_energy", np.nan) for name in names
-        ])
+        qenergy = np.asarray([steps[name].attrs.get("quantum_energy", np.nan) for name in names])
         labels = [[_text(value) for value in steps[name]["labels"][:]] for name in names]
         states = [steps[name]["states"][:].astype(int).tolist() for name in names]
         events = json.loads(steps[names[-1]].attrs.get("events_json", "[]"))
@@ -90,8 +87,8 @@ def _swb_series(path: Path) -> dict:
             group = steps[name]
             coefficients = group["amplitudes"][:]
             overlap = group["S"][:]
-            amplitude_magnitudes[frame, :len(coefficients)] = np.abs(coefficients)
-            tbf_populations[frame, :len(coefficients)] = np.real(
+            amplitude_magnitudes[frame, : len(coefficients)] = np.abs(coefficients)
+            tbf_populations[frame, : len(coefficients)] = np.real(
                 np.conjugate(coefficients) * (overlap @ coefficients)
             )
         return {
@@ -113,13 +110,13 @@ def _pyspawn_embedding_residual() -> dict[str, float]:
     residuals: dict[str, float] = {}
     with h5py.File(PYSPAWN_PRISTINE) as left, h5py.File(PYSPAWN) as right:
         for name in ("quantum_time", "num_traj_qm", "qm_amplitudes", "H", "S", "Sdot"):
-            residuals[name] = float(np.max(np.abs(
-                left[f"sim/{name}"][:] - right[f"sim/{name}"][:]
-            )))
+            residuals[name] = float(
+                np.max(np.abs(left[f"sim/{name}"][:] - right[f"sim/{name}"][:]))
+            )
         for group in sorted(name for name in left if name.startswith("traj_")):
             for name in ("time", "energies", "positions", "momenta", "timederivcoups"):
                 lhs = left[f"{group}/{name}"][:]
-                rhs = right[f"{group}/{name}"][:, :lhs.shape[1]]
+                rhs = right[f"{group}/{name}"][:, : lhs.shape[1]]
                 residuals[f"{group}/{name}"] = float(np.max(np.abs(lhs - rhs)))
     return residuals
 
@@ -135,18 +132,20 @@ def _common_frames(py: dict, swb: dict):
 def _trajectory_residuals(swb: dict) -> dict:
     final_swb_labels = swb["labels"][-1]
     with h5py.File(PYSPAWN) as py_handle, h5py.File(SPAWN_WITH_BERRY) as sw_handle:
-        py_labels = ["00"] + sorted(
-            (name.removeprefix("traj_") for name in py_handle if name.startswith("traj_")),
-            key=lambda label: float(py_handle[f"traj_{label}/time"][0, 0]),
-        )[1:]
+        py_labels = [
+            "00",
+            *sorted(
+                (name.removeprefix("traj_") for name in py_handle if name.startswith("traj_")),
+                key=lambda label: float(py_handle[f"traj_{label}/time"][0, 0]),
+            )[1:],
+        ]
         position_errors = []
         momentum_errors = []
         per_trajectory = []
         for ordinal, (py_label, sw_label) in enumerate(zip(py_labels, final_swb_labels)):
             py_group = py_handle[f"traj_{py_label}"]
             py_times = {
-                round(float(value), 8): index
-                for index, value in enumerate(py_group["time"][:, 0])
+                round(float(value), 8): index for index, value in enumerate(py_group["time"][:, 0])
             }
             local_position = []
             local_momentum = []
@@ -159,23 +158,37 @@ def _trajectory_residuals(swb: dict) -> dict:
                 if py_index is None:
                     continue
                 sw_index = labels.index(sw_label)
-                local_position.append(float(np.max(np.abs(
-                    group["positions"][sw_index, 0, :2]
-                    - py_group["positions"][py_index, :2]
-                ))))
-                local_momentum.append(float(np.max(np.abs(
-                    group["momenta"][sw_index, 0, :2]
-                    - py_group["momenta"][py_index, :2]
-                ))))
+                local_position.append(
+                    float(
+                        np.max(
+                            np.abs(
+                                group["positions"][sw_index, 0, :2]
+                                - py_group["positions"][py_index, :2]
+                            )
+                        )
+                    )
+                )
+                local_momentum.append(
+                    float(
+                        np.max(
+                            np.abs(
+                                group["momenta"][sw_index, 0, :2]
+                                - py_group["momenta"][py_index, :2]
+                            )
+                        )
+                    )
+                )
             position_errors.extend(local_position)
             momentum_errors.extend(local_momentum)
-            per_trajectory.append({
-                "ordinal": ordinal,
-                "pyspawn_label": py_label,
-                "spawnwithberry_label": sw_label,
-                "max_position_error": max(local_position, default=np.nan),
-                "max_momentum_error": max(local_momentum, default=np.nan),
-            })
+            per_trajectory.append(
+                {
+                    "ordinal": ordinal,
+                    "pyspawn_label": py_label,
+                    "spawnwithberry_label": sw_label,
+                    "max_position_error": max(local_position, default=np.nan),
+                    "max_momentum_error": max(local_momentum, default=np.nan),
+                }
+            )
     return {
         "max_position_error": max(position_errors, default=np.nan),
         "max_momentum_error": max(momentum_errors, default=np.nan),
@@ -200,20 +213,17 @@ def _matrix_residuals(swb: dict) -> dict:
             ntraj = len(group["states"])
             if int(py_handle["sim/num_traj_qm"][py_index, 0]) != ntraj:
                 continue
-            py_overlap = py_handle["sim/S"][
-                py_index, :ntraj * ntraj
-            ].reshape(ntraj, ntraj)
+            py_overlap = py_handle["sim/S"][py_index, : ntraj * ntraj].reshape(ntraj, ntraj)
             # PySpawn writes a zero matrix on the instantaneous basis-growth
             # frame before all new centroids exist.  Compare committed full
             # matrices only.
             if np.min(np.real(np.diag(py_overlap))) < 0.5:
                 continue
-            py_hamiltonian = py_handle["sim/H"][
-                py_index, :ntraj * ntraj
-            ].reshape(ntraj, ntraj) - ENERGY_SHIFT * py_overlap
-            py_tau = py_handle["sim/Sdot"][
-                py_index, :ntraj * ntraj
-            ].reshape(ntraj, ntraj)
+            py_hamiltonian = (
+                py_handle["sim/H"][py_index, : ntraj * ntraj].reshape(ntraj, ntraj)
+                - ENERGY_SHIFT * py_overlap
+            )
+            py_tau = py_handle["sim/Sdot"][py_index, : ntraj * ntraj].reshape(ntraj, ntraj)
             sw_overlap = group["S"][:]
             py_effective = py_hamiltonian - 1j * py_tau
             sw_effective = group["H"][:] - 1j * group["Sdot"][:]
@@ -234,10 +244,12 @@ def _matrix_residuals(swb: dict) -> dict:
                         ):
                             continue
                         ratio = py_matrix[row, column] / sw_matrix[row, column]
-                        candidates.append((
-                            abs(py_matrix[row, column]) * abs(sw_matrix[row, column]),
-                            phases[row] * ratio / abs(ratio),
-                        ))
+                        candidates.append(
+                            (
+                                abs(py_matrix[row, column]) * abs(sw_matrix[row, column]),
+                                phases[row] * ratio / abs(ratio),
+                            )
+                        )
                 if candidates:
                     phases[column] = max(candidates, key=lambda item: item[0])[1]
             gauge = phases.conj()[:, None] * phases[None, :]
@@ -245,22 +257,20 @@ def _matrix_residuals(swb: dict) -> dict:
             sw_effective = gauge * sw_effective
             overlap_errors.append(float(np.max(np.abs(py_overlap - sw_overlap))))
             effective_errors.append(float(np.max(np.abs(py_effective - sw_effective))))
-            effective_relative_errors.append(float(
-                np.linalg.norm(py_effective - sw_effective)
-                / max(np.linalg.norm(py_effective), 1.0e-15)
-            ))
+            effective_relative_errors.append(
+                float(
+                    np.linalg.norm(py_effective - sw_effective)
+                    / max(np.linalg.norm(py_effective), 1.0e-15)
+                )
+            )
     return {
         "frames": len(overlap_errors),
         "overlap_max_abs_error": max(overlap_errors, default=np.nan),
         "overlap_median_abs_error": float(np.median(overlap_errors)),
         "effective_generator_max_abs_error": max(effective_errors, default=np.nan),
         "effective_generator_median_abs_error": float(np.median(effective_errors)),
-        "effective_generator_max_relative_error": max(
-            effective_relative_errors, default=np.nan
-        ),
-        "effective_generator_median_relative_error": float(
-            np.median(effective_relative_errors)
-        ),
+        "effective_generator_max_relative_error": max(effective_relative_errors, default=np.nan),
+        "effective_generator_median_relative_error": float(np.median(effective_relative_errors)),
     }
 
 
@@ -274,19 +284,25 @@ def _spawn_records(swb: dict) -> tuple[list[dict], list[dict]]:
             "child": event["child"],
             "target_state": int(event["target_state"]),
         }
-        for event in swb["events"] if event.get("kind") == "spawn"
+        for event in swb["events"]
+        if event.get("kind") == "spawn"
     ]
     py_spawns = []
     threshold = np.pi / 4.0
     with h5py.File(PYSPAWN) as handle:
         child_labels = sorted(
-            (name.removeprefix("traj_") for name in handle if name.startswith("traj_")
-             and name != "traj_00"),
+            (
+                name.removeprefix("traj_")
+                for name in handle
+                if name.startswith("traj_") and name != "traj_00"
+            ),
             key=lambda label: float(handle[f"traj_{label}/time"][0, 0]),
         )
         for child in child_labels:
             parent = child.rsplit("b", 1)[0]
-            target = 1 if int(handle[f"traj_{child}/energies"].shape[1]) and child.count("b") == 2 else 0
+            target = (
+                1 if int(handle[f"traj_{child}/energies"].shape[1]) and child.count("b") == 2 else 0
+            )
             # The actual state is unambiguous from the final simulation label map.
             final_labels = swb["labels"][-1]
             del final_labels  # state is read from PySpawn's saved JSON-independent map below
@@ -298,14 +314,16 @@ def _spawn_records(swb: dict) -> tuple[list[dict], list[dict]]:
             window = np.flatnonzero((times >= entry - 0.1) & (times <= entry + 3.0))
             above = window[coupling[window] >= threshold]
             maximum = int(above[np.argmax(coupling[above])])
-            py_spawns.append({
-                "entry_time": entry,
-                "maximum_time": float(times[maximum] + 0.05),
-                "coupling": float(coupling[maximum]),
-                "parent": parent,
-                "child": child,
-                "target_state": target,
-            })
+            py_spawns.append(
+                {
+                    "entry_time": entry,
+                    "maximum_time": float(times[maximum] + 0.05),
+                    "coupling": float(coupling[maximum]),
+                    "parent": parent,
+                    "child": child,
+                    "target_state": target,
+                }
+            )
     return py_spawns, swb_spawns
 
 
@@ -320,14 +338,15 @@ def main() -> None:
     tbf_population_errors = []
     for left, right in common:
         count = min(int(py["count"][left]), int(swb["count"][right]))
-        amplitude_errors.extend(np.abs(
-            swb["amplitude_magnitudes"][right, :count]
-            - py["amplitude_magnitudes"][left, :count]
-        ))
-        tbf_population_errors.extend(np.abs(
-            swb["tbf_populations"][right, :count]
-            - py["tbf_populations"][left, :count]
-        ))
+        amplitude_errors.extend(
+            np.abs(
+                swb["amplitude_magnitudes"][right, :count]
+                - py["amplitude_magnitudes"][left, :count]
+            )
+        )
+        tbf_population_errors.extend(
+            np.abs(swb["tbf_populations"][right, :count] - py["tbf_populations"][left, :count])
+        )
     py_spawns, swb_spawns = _spawn_records(swb)
     spawn_count = min(len(py_spawns), len(swb_spawns))
     report = {
@@ -338,27 +357,29 @@ def main() -> None:
         "spawnwithberry_final_tbf_count": int(swb["count"][-1]),
         "spawn_count_match": len(py_spawns) == len(swb_spawns),
         "maximum_spawn_entry_time_error_au": max(
-            (abs(py_spawns[i]["entry_time"] - swb_spawns[i]["entry_time"])
-             for i in range(spawn_count)), default=np.nan,
+            (
+                abs(py_spawns[i]["entry_time"] - swb_spawns[i]["entry_time"])
+                for i in range(spawn_count)
+            ),
+            default=np.nan,
         ),
         "maximum_spawn_peak_time_error_au": max(
-            (abs(py_spawns[i]["maximum_time"] - swb_spawns[i]["maximum_time"])
-             for i in range(spawn_count)), default=np.nan,
+            (
+                abs(py_spawns[i]["maximum_time"] - swb_spawns[i]["maximum_time"])
+                for i in range(spawn_count)
+            ),
+            default=np.nan,
         ),
         "maximum_spawn_coupling_error": max(
-            (abs(py_spawns[i]["coupling"] - swb_spawns[i]["coupling"])
-             for i in range(spawn_count)), default=np.nan,
+            (abs(py_spawns[i]["coupling"] - swb_spawns[i]["coupling"]) for i in range(spawn_count)),
+            default=np.nan,
         ),
         "state_population_max_abs_error": np.max(np.abs(population_error), axis=0).tolist(),
         "state_population_rms_error": np.sqrt(np.mean(population_error**2, axis=0)).tolist(),
         "tbf_amplitude_magnitude_max_abs_error": float(max(amplitude_errors)),
-        "tbf_amplitude_magnitude_rms_error": float(np.sqrt(np.mean(
-            np.square(amplitude_errors)
-        ))),
+        "tbf_amplitude_magnitude_rms_error": float(np.sqrt(np.mean(np.square(amplitude_errors)))),
         "tbf_population_max_abs_error": float(max(tbf_population_errors)),
-        "tbf_population_rms_error": float(np.sqrt(np.mean(
-            np.square(tbf_population_errors)
-        ))),
+        "tbf_population_rms_error": float(np.sqrt(np.mean(np.square(tbf_population_errors)))),
         "final_populations": {
             "pyspawn": py["populations"][-1].tolist(),
             "spawnwithberry": swb["populations"][-1].tolist(),
@@ -370,24 +391,18 @@ def main() -> None:
             "spawnwithberry_final": float(swb["norm"][-1]),
         },
         "quantum_energy_max_drift": {
-            "pyspawn": float(np.nanmax(np.abs(
-                py["quantum_energy"] - py["quantum_energy"][0]
-            ))),
-            "spawnwithberry": float(np.nanmax(np.abs(
-                swb["quantum_energy"] - swb["quantum_energy"][0]
-            ))),
+            "pyspawn": float(np.nanmax(np.abs(py["quantum_energy"] - py["quantum_energy"][0]))),
+            "spawnwithberry": float(
+                np.nanmax(np.abs(swb["quantum_energy"] - swb["quantum_energy"][0]))
+            ),
         },
         "quantum_energy_final_drift": {
             "pyspawn": float(py["quantum_energy"][-1] - py["quantum_energy"][0]),
-            "spawnwithberry": float(
-                swb["quantum_energy"][-1] - swb["quantum_energy"][0]
-            ),
+            "spawnwithberry": float(swb["quantum_energy"][-1] - swb["quantum_energy"][0]),
         },
         "matrix_residuals": _matrix_residuals(swb),
         "trajectory_residuals": _trajectory_residuals(swb),
-        "pyspawn_2d_vs_inert_3d_max_residual": max(
-            _pyspawn_embedding_residual().values()
-        ),
+        "pyspawn_2d_vs_inert_3d_max_residual": max(_pyspawn_embedding_residual().values()),
         "pyspawn_spawns": py_spawns,
         "spawnwithberry_spawns": swb_spawns,
     }
@@ -396,14 +411,31 @@ def main() -> None:
     )
     with (ROOT / "comparison-series.csv").open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
-        writer.writerow(("time_au", "pyspawn_s0", "pyspawn_s1", "spawnwithberry_s0",
-                         "spawnwithberry_s1", "pyspawn_norm", "spawnwithberry_norm",
-                         "pyspawn_tbfs", "spawnwithberry_tbfs"))
+        writer.writerow(
+            (
+                "time_au",
+                "pyspawn_s0",
+                "pyspawn_s1",
+                "spawnwithberry_s0",
+                "spawnwithberry_s1",
+                "pyspawn_norm",
+                "spawnwithberry_norm",
+                "pyspawn_tbfs",
+                "spawnwithberry_tbfs",
+            )
+        )
         for left, right in common:
-            writer.writerow((
-                swb["time"][right], *py["populations"][left], *swb["populations"][right],
-                py["norm"][left], swb["norm"][right], py["count"][left], swb["count"][right],
-            ))
+            writer.writerow(
+                (
+                    swb["time"][right],
+                    *py["populations"][left],
+                    *swb["populations"][right],
+                    py["norm"][left],
+                    swb["norm"][right],
+                    py["count"][left],
+                    swb["count"][right],
+                )
+            )
     try:
         import matplotlib.pyplot as plt
 

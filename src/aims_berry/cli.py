@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from ._version import version_info, version_string
 from .analysis import analyze_run
-from .config import ConfigError, load_config
+from .config import ConfigError, load_config, parse_seeds
 from .geometry import masses_and_widths, read_xyz
 from .io import export_readable_history, export_xyz_history
 from .simulation import restart_from_checkpoint, run
@@ -31,6 +32,40 @@ def _parser() -> argparse.ArgumentParser:
         type=float,
         help="extend the checkpoint endpoint in atomic units",
     )
+    restart.add_argument(
+        "--device",
+        help="continue on this device (cpu, cuda, cuda:N) instead of the original one",
+    )
+    ensemble = commands.add_parser(
+        "ensemble", help="run several initial conditions with shared batched electronic structure"
+    )
+    ensemble.add_argument("input", type=Path)
+    ensemble.add_argument(
+        "--seeds",
+        help="initial-condition seeds, FIRST:STOP (STOP exclusive) or a comma-separated list; "
+        "default: the input's ensemble_seeds",
+    )
+    ensemble.add_argument(
+        "--transport",
+        choices=("auto", "threads", "processes", "serial"),
+        help="threads: shared batches across members in one process; processes: members in "
+        "worker processes, provider in this one; serial: independent runs one after "
+        "another; default: the input's ensemble_transport",
+    )
+    ensemble.add_argument("--cpu-workers", type=int, help="worker processes (processes transport)")
+    ensemble.add_argument(
+        "--member-threads", type=int, help="torch/BLAS threads per worker process"
+    )
+    ensemble.add_argument(
+        "--server-threads", type=int, help="torch/BLAS threads of the provider process"
+    )
+    ensemble.add_argument(
+        "--max-wait",
+        type=float,
+        help="seconds a pending batch waits for members still busy with other work; "
+        "default: the input's ensemble_max_wait",
+    )
+    ensemble.add_argument("--restart", action="store_true", help="resume every member's checkpoint")
     analyze = commands.add_parser("analyze", help="export observables and plots")
     analyze.add_argument("history", type=Path, help="simulation.h5 or its run directory")
     analyze.add_argument("--input", type=Path, help="input file defining observable records")
@@ -38,18 +73,38 @@ def _parser() -> argparse.ArgumentParser:
     export_xyz = commands.add_parser(
         "export-xyz", help="export committed TBF geometries from simulation.h5"
     )
-    export_xyz.add_argument(
-        "history", type=Path, help="simulation.h5 or its run directory"
-    )
+    export_xyz.add_argument("history", type=Path, help="simulation.h5 or its run directory")
     export_xyz.add_argument("--output", type=Path, default=Path("geometries"))
     export_readable = commands.add_parser(
         "export-readable", help="export committed history as readable CSV/JSON files"
     )
-    export_readable.add_argument(
-        "history", type=Path, help="simulation.h5 or its run directory"
-    )
+    export_readable.add_argument("history", type=Path, help="simulation.h5 or its run directory")
     export_readable.add_argument("--output", type=Path, default=Path("readable"))
     return parser
+
+
+def _run_ensemble_cli(config, transport, max_wait, restart) -> int:
+    from .ensemble import run_ensemble
+
+    outcome = run_ensemble(config, transport=transport, max_wait=max_wait, restart=restart)
+    for seed, value in zip(config.ensemble_seeds, outcome.results):
+        print(seed, f"FAILED: {value}" if isinstance(value, BaseException) else value.history)
+    if outcome.requests_per_call:
+        sizes = outcome.requests_per_call
+        engine = "" if outcome.engine_calls is None else f", {outcome.engine_calls} engine calls"
+        print(
+            f"{len(sizes)} provider calls{engine}, mean batch {sum(sizes) / len(sizes):.1f}, "
+            f"max {max(sizes)}; provider busy {outcome.electronic_structure_seconds:.1f} s"
+        )
+    if outcome.resources is not None:
+        plan = outcome.resources
+        print(
+            f"{plan.workers} worker processes x {plan.member_threads} threads + provider "
+            f"{plan.server_threads} threads ({plan.compute_threads} of {plan.cpu_budget} CPUs); "
+            f"members per worker {plan.members_per_worker}"
+        )
+    print(f"wall time {outcome.seconds:.1f} s")
+    return 1 if outcome.failed else 0
 
 
 def _validated_config(path: Path):
@@ -77,25 +132,46 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "validate":
         config, atoms, positions = _validated_config(args.input)
-        print(json.dumps({
-            "valid": True,
-            "provider": config.provider,
-            "atoms": len(atoms),
-            "degrees_of_freedom": int(positions.size),
-            "states": config.num_states,
-            "steps": config.nsteps,
-            "run_directory": str(config.run_directory),
-        }, indent=2))
+        print(
+            json.dumps(
+                {
+                    "valid": True,
+                    "provider": config.provider,
+                    "atoms": len(atoms),
+                    "degrees_of_freedom": int(positions.size),
+                    "states": config.num_states,
+                    "steps": config.nsteps,
+                    "run_directory": str(config.run_directory),
+                },
+                indent=2,
+            )
+        )
         return 0
     if args.command == "run":
         config, _, _ = _validated_config(args.input)
+        if config.ensemble_seeds:
+            return _run_ensemble_cli(config, None, None, False)
         result = run(config)
         print(result.history)
         return 0
+    if args.command == "ensemble":
+        config, _, _ = _validated_config(args.input)
+        if args.seeds:
+            config = replace(config, ensemble_seeds=parse_seeds(args.seeds))
+        if not config.ensemble_seeds:
+            raise SystemExit("aims-berry ensemble: give --seeds or set ensemble_seeds in the input")
+        overrides = {
+            "ensemble_cpu_workers": args.cpu_workers,
+            "ensemble_member_threads": args.member_threads,
+            "ensemble_server_threads": args.server_threads,
+        }
+        config = replace(config, **{k: v for k, v in overrides.items() if v is not None})
+        return _run_ensemble_cli(config, args.transport, args.max_wait, args.restart)
     if args.command == "restart":
         result = restart_from_checkpoint(
             args.checkpoint,
             simulation_time=args.simulation_time,
+            device=args.device,
         )
         print(result.history)
         return 0

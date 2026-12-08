@@ -66,6 +66,17 @@ class SimulationConfig:
     quantum_energy_policy: Literal["record", "error"] = "record"
     classical_energy_policy: Literal["record", "error"] = "error"
     adaptive_classical_timestep: bool = True
+    nuclear_substepping: Literal["global", "tbf"] = "tbf"
+    tbf_phase: Literal["frozen", "lagrangian"] = "lagrangian"
+    # Ensembles of initial conditions (see aims_berry.ensemble).  Non-empty seeds make
+    # this input an ensemble: one member per seed in run_directory/seed-<seed>.
+    ensemble_seeds: tuple[int, ...] = ()
+    # auto: processes when the electronic structure runs on a GPU, else threads.
+    ensemble_transport: Literal["auto", "serial", "threads", "processes"] = "auto"
+    ensemble_max_wait: float = 1.0
+    ensemble_cpu_workers: int | None = None
+    ensemble_member_threads: int | None = None
+    ensemble_server_threads: int | None = None
     classical_energy_tolerance: float | None = None
     classical_energy_numerical_margin: float = 0.0
     norm_tolerance: float = 1.0e-6
@@ -76,6 +87,11 @@ class SimulationConfig:
     checkpoint_keep: int = 2
     electronic_retries: int = 2
     run_directory: Path = Path("run")
+    device: str = "cpu"
+    # Device of the electronic-structure provider; None = ``device``.  With
+    # ``device cpu`` and ``electronic_device cuda`` the dynamics' small tensors stay on
+    # the CPU while the provider runs on the GPU.
+    electronic_device: str | None = None
     gaussian_widths: tuple[float, ...] = ()
     nuclear_masses: tuple[float, ...] = ()
     provider_options: tuple[tuple[str, Any], ...] = ()
@@ -89,7 +105,10 @@ class SimulationConfig:
             raise ConfigError("initial_state must be in [0, num_states)")
         if self.time_step <= 0 or self.simulation_time < 0:
             raise ConfigError("time_step must be positive and simulation_time non-negative")
-        if self.coupling_time_step is not None and not 0 < self.coupling_time_step <= self.time_step:
+        if (
+            self.coupling_time_step is not None
+            and not 0 < self.coupling_time_step <= self.time_step
+        ):
             raise ConfigError("coupling_time_step must be in (0, time_step]")
         if self.min_time_step is not None and not 0 < self.min_time_step <= self.time_step:
             raise ConfigError("min_time_step must be in (0, time_step]")
@@ -127,10 +146,7 @@ class SimulationConfig:
             raise ConfigError("spawn_metric tdc requires coupling_mode auto or npi")
         if self.nac_gap_threshold <= 0:
             raise ConfigError("nac_gap_threshold must be positive")
-        if (
-            self.classical_energy_tolerance is not None
-            and self.classical_energy_tolerance <= 0
-        ):
+        if self.classical_energy_tolerance is not None and self.classical_energy_tolerance <= 0:
             raise ConfigError("classical_energy_tolerance must be positive")
         if self.classical_energy_numerical_margin < 0:
             raise ConfigError("classical_energy_numerical_margin must be non-negative")
@@ -140,12 +156,41 @@ class SimulationConfig:
             raise ConfigError("cumulative_norm_tolerance must be positive")
         if self.output_every < 1:
             raise ConfigError("output_every must be positive")
+        if self.ensemble_transport not in {"auto", "serial", "threads", "processes"}:
+            raise ConfigError("ensemble_transport must be auto, serial, threads, or processes")
+        if self.ensemble_max_wait <= 0:
+            raise ConfigError("ensemble_max_wait must be positive")
+        for name in ("ensemble_cpu_workers", "ensemble_member_threads", "ensemble_server_threads"):
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise ConfigError(f"{name} must be positive")
+        if len(set(self.ensemble_seeds)) != len(self.ensemble_seeds):
+            raise ConfigError("ensemble_seeds must be distinct")
+        if self.tbf_phase not in {"frozen", "lagrangian"}:
+            raise ConfigError("tbf_phase must be frozen or lagrangian")
+        if self.nuclear_substepping not in {"global", "tbf"}:
+            raise ConfigError("nuclear_substepping must be global or tbf")
         if self.pair_overlap_threshold < 0 or self.pair_overlap_threshold >= 1:
             raise ConfigError("pair_overlap_threshold must be in [0, 1)")
+        for name in ("device", "electronic_device"):
+            value = getattr(self, name)
+            if value is None and name == "electronic_device":
+                continue
+            device = str(value).lower()
+            if not (
+                device == "cpu"
+                or device == "cuda"
+                or (device.startswith("cuda:") and device[5:].isdigit())
+            ):
+                raise ConfigError(f"{name} must be cpu, cuda, or cuda:N")
+
+    @property
+    def provider_device(self) -> str:
+        return self.electronic_device or self.device
 
     @property
     def nsteps(self) -> int:
-        return int(round(self.simulation_time / self.time_step))
+        return round(self.simulation_time / self.time_step)
 
     def provider_option_dict(self) -> dict[str, Any]:
         return dict(self.provider_options)
@@ -195,6 +240,13 @@ _SCALAR_TYPES: dict[str, type] = {
     "quantum_energy_policy": str,
     "classical_energy_policy": str,
     "adaptive_classical_timestep": bool,
+    "nuclear_substepping": str,
+    "tbf_phase": str,
+    "ensemble_transport": str,
+    "ensemble_max_wait": float,
+    "ensemble_cpu_workers": int,
+    "ensemble_member_threads": int,
+    "ensemble_server_threads": int,
     "classical_energy_tolerance": float,
     "classical_energy_numerical_margin": float,
     "norm_tolerance": float,
@@ -205,13 +257,36 @@ _SCALAR_TYPES: dict[str, type] = {
     "checkpoint_keep": int,
     "electronic_retries": int,
     "run_directory": Path,
+    "device": str,
+    "electronic_device": str,
 }
 _TIME_KEYS = {
-    "time_step", "coupling_time_step", "simulation_time", "min_time_step",
+    "time_step",
+    "coupling_time_step",
+    "simulation_time",
+    "min_time_step",
     "minimum_nuclear_time_step",
 }
 _LIST_KEYS = {"state_weights", "gaussian_widths", "nuclear_masses"}
 _REQUIRED = {"provider", "geometry", "num_states", "initial_state", "time_step", "simulation_time"}
+
+
+def parse_seeds(tokens: list[str] | str) -> tuple[int, ...]:
+    """Seeds from ``FIRST:STOP`` (STOP exclusive), commas, or separate values."""
+    if isinstance(tokens, str):
+        tokens = [tokens]
+    seeds: list[int] = []
+    for token in (part for text in tokens for part in text.split(",") if part):
+        if ":" in token:
+            first, stop = (int(value) for value in token.split(":"))
+            if stop <= first:
+                raise ValueError(f"empty seed range {token!r}")
+            seeds.extend(range(first, stop))
+        else:
+            seeds.append(int(token))
+    if not seeds:
+        raise ValueError("expected one or more seeds")
+    return tuple(seeds)
 
 
 def _atom_value(text: str) -> Any:
@@ -260,7 +335,11 @@ def load_config(path: str | Path) -> SimulationConfig:
             if key == "provider_option":
                 if len(values) < 2:
                     raise ValueError("provider_option requires NAME VALUE")
-                value: Any = _atom_value(values[1]) if len(values) == 2 else tuple(_atom_value(v) for v in values[1:])
+                value: Any = (
+                    _atom_value(values[1])
+                    if len(values) == 2
+                    else tuple(_atom_value(v) for v in values[1:])
+                )
                 provider_options.append((values[0], value))
                 continue
             if key == "observable":
@@ -276,6 +355,8 @@ def load_config(path: str | Path) -> SimulationConfig:
                 raise ValueError(f"duplicate key {key!r}")
             if key in _TIME_KEYS:
                 raw[key] = _time_value(values)
+            elif key == "ensemble_seeds":
+                raw[key] = parse_seeds(values)
             elif key in _LIST_KEYS:
                 if not values:
                     raise ValueError("expected one or more numeric values")
@@ -308,14 +389,23 @@ def load_config(path: str | Path) -> SimulationConfig:
     return SimulationConfig(**raw)
 
 
+# Serialized configs (checkpoints, histories) written before these keywords existed
+# ran with these values; keep them so that restarts continue exactly as started.
+_LEGACY_DEFAULTS = {"tbf_phase": "frozen", "nuclear_substepping": "global"}
+
+
 def config_from_dict(data: dict[str, Any]) -> SimulationConfig:
-    values = dict(data)
+    values = {**_LEGACY_DEFAULTS, **dict(data)}
     for key in ("geometry", "momenta", "hessian", "run_directory", "source"):
         if values.get(key) is not None:
             values[key] = Path(values[key])
     values["state_weights"] = tuple(values.get("state_weights", ()))
     values["gaussian_widths"] = tuple(values.get("gaussian_widths", ()))
     values["nuclear_masses"] = tuple(values.get("nuclear_masses", ()))
+    values["ensemble_seeds"] = tuple(int(seed) for seed in values.get("ensemble_seeds", ()))
     values["provider_options"] = tuple(tuple(item) for item in values.get("provider_options", ()))
-    values["observables"] = tuple(ObservableSpec(item["kind"], item["name"], tuple(item["atoms"])) for item in values.get("observables", ()))
+    values["observables"] = tuple(
+        ObservableSpec(item["kind"], item["name"], tuple(item["atoms"]))
+        for item in values.get("observables", ())
+    )
     return SimulationConfig(**values)

@@ -40,7 +40,7 @@ def main(output: str = "reference-output") -> None:
     if not archive.exists():
         with urllib.request.urlopen(URL) as response, archive.open("wb") as stream:
             shutil.copyfileobj(response, stream)
-    digest = hashlib.md5(archive.read_bytes()).hexdigest()  # noqa: S324 - published checksum
+    digest = hashlib.md5(archive.read_bytes()).hexdigest()
     if digest != MD5:
         raise RuntimeError(f"supporting archive checksum mismatch: {digest}")
     with zipfile.ZipFile(archive) as zipped:

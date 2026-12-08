@@ -1,6 +1,6 @@
-from dataclasses import replace
 import csv
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import h5py
@@ -22,8 +22,8 @@ from aims_berry.electronic.base import (
     ElectronicStructureError,
     WavefunctionState,
 )
-from aims_berry.simulation import SimulationRunner, restart_from_checkpoint
 from aims_berry.models.pyspawn_cone import PySpawnTestCone
+from aims_berry.simulation import SimulationRunner, restart_from_checkpoint
 from aims_berry.spawning import SpawnCandidate
 
 
@@ -52,17 +52,22 @@ def test_certified_npi_transport_is_not_polar_aligned_away(tmp_path):
     xyz = tmp_path / "cone.xyz"
     xyz.write_text("1\ncone\nH 0.45 0.10 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=1, time_step=0.1, simulation_time=0.0,
-        electronic_method="analytic_model", coupling_mode="npi",
-        spawn_metric="tdc", spawn_momentum="isotropic",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=1,
+        time_step=0.1,
+        simulation_time=0.0,
+        electronic_method="analytic_model",
+        coupling_mode="npi",
+        spawn_metric="tdc",
+        spawn_momentum="isotropic",
         run_directory=tmp_path / "cone-run",
     )
     runner = SimulationRunner(config, PySpawnTestCone())
     first = runner._evaluate(np.asarray([[0.45, 0.10, 0.0]]), 1, 0.0)
-    second = runner._evaluate(
-        np.asarray([[0.44, 0.11, 0.0]]), 1, 0.1, first.wavefunction
-    )
+    second = runner._evaluate(np.asarray([[0.44, 0.11, 0.0]]), 1, 0.1, first.wavefunction)
     assert second.metadata["gauge_transport"] == "provider_certified_npi"
     assert abs(second.state_overlaps[0, 1]) > 1.0e-4
     assert abs(runner._npi_tdc(second)[0, 1]) > 1.0e-3
@@ -73,9 +78,15 @@ def test_checkpoint_restart_can_extend_simulation_endpoint(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nextended restart\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=0.1, simulation_time=0.2,
-        electronic_method="custom", run_directory=tmp_path / "extended-restart",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=0.1,
+        simulation_time=0.2,
+        electronic_method="custom",
+        run_directory=tmp_path / "extended-restart",
     )
     provider = CallableProvider(flat_provider)
     initial = run(config, provider)
@@ -102,9 +113,15 @@ def test_optional_xyz_history_export_uses_angstrom_and_committed_frames(tmp_path
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nxyz export\nH 1 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=0.1, simulation_time=0.0,
-        electronic_method="custom", write_xyz=True,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=0.1,
+        simulation_time=0.0,
+        electronic_method="custom",
+        write_xyz=True,
         run_directory=tmp_path / "xyz-run",
     )
     result = run(config, CallableProvider(flat_provider))
@@ -115,16 +132,24 @@ def test_optional_xyz_history_export_uses_angstrom_and_committed_frames(tmp_path
     assert "state=0" in lines[1]
     assert float(lines[2].split()[1]) == pytest.approx(1 / 1.8897261254578281)
     with h5py.File(result.history) as handle:
-        assert [value.decode() if isinstance(value, bytes) else value for value in handle["atoms"][:]] == ["H"]
+        assert [
+            value.decode() if isinstance(value, bytes) else value for value in handle["atoms"][:]
+        ] == ["H"]
 
 
 def test_classical_energy_tolerance_can_be_stricter_than_quantum_gate(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nclassical gate\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=1.0, simulation_time=0.0,
-        electronic_method="custom", energy_tolerance=5.0e-3,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=1.0,
+        simulation_time=0.0,
+        electronic_method="custom",
+        energy_tolerance=5.0e-3,
         classical_energy_tolerance=2.0e-4,
         classical_energy_numerical_margin=1.0e-8,
         run_directory=tmp_path / "classical-gate",
@@ -132,19 +157,16 @@ def test_classical_energy_tolerance_can_be_stricter_than_quantum_gate(tmp_path):
     runner = SimulationRunner(config, CallableProvider(flat_provider))
     trajectory = runner.state.trajectories[0]
     trajectory.electronic = ElectronicStructureResult(
-        energies=np.asarray([0.0]), gradients=np.zeros((1, 1, 3)),
+        energies=np.asarray([0.0]),
+        gradients=np.zeros((1, 1, 3)),
     )
     runner.classical_energy_references[trajectory.identifier] = 0.0
-    trajectory.momenta[0, 0] = np.sqrt(
-        2.0 * trajectory.masses[0, 0] * 3.0e-4
-    )
+    trajectory.momenta[0, 0] = np.sqrt(2.0 * float(trajectory.masses[0, 0]) * 3.0e-4)
     with pytest.raises(RuntimeError, match="classical energy violation") as caught:
         runner._check_classical_energies()
     assert "kinetic=" in str(caught.value)
     assert "potential=" in str(caught.value)
-    trajectory.momenta[0, 0] = np.sqrt(
-        2.0 * trajectory.masses[0, 0] * (2.0e-4 + 0.5e-8)
-    )
+    trajectory.momenta[0, 0] = np.sqrt(2.0 * float(trajectory.masses[0, 0]) * (2.0e-4 + 0.5e-8))
     runner._check_classical_energies()
     runner.close()
 
@@ -153,26 +175,30 @@ def test_classical_energy_record_policy_logs_and_continues(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nclassical record policy\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=1.0, simulation_time=0.0,
-        electronic_method="custom", classical_energy_tolerance=2.0e-4,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=1.0,
+        simulation_time=0.0,
+        electronic_method="custom",
+        classical_energy_tolerance=2.0e-4,
         classical_energy_policy="record",
         run_directory=tmp_path / "classical-record",
     )
     runner = SimulationRunner(config, CallableProvider(flat_provider))
     trajectory = runner.state.trajectories[0]
     trajectory.electronic = ElectronicStructureResult(
-        energies=np.asarray([0.0]), gradients=np.zeros((1, 1, 3)),
+        energies=np.asarray([0.0]),
+        gradients=np.zeros((1, 1, 3)),
     )
     runner.classical_energy_references[trajectory.identifier] = 0.0
-    trajectory.momenta[0, 0] = np.sqrt(
-        2.0 * trajectory.masses[0, 0] * 3.0e-4
-    )
+    trajectory.momenta[0, 0] = np.sqrt(2.0 * float(trajectory.masses[0, 0]) * 3.0e-4)
     runner._check_classical_energies()
     runner._check_classical_energies()
     events = [
-        event for event in runner.state.events
-        if event.get("kind") == "classical_energy_threshold"
+        event for event in runner.state.events if event.get("kind") == "classical_energy_threshold"
     ]
     assert len(events) == 1
     assert events[0]["policy"] == "record"
@@ -188,9 +214,16 @@ def test_classical_energy_violation_retries_velocity_verlet_transactionally(tmp_
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nadaptive classical step\nH 1 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=1.0, minimum_nuclear_time_step=0.25,
-        simulation_time=1.0, electronic_method="custom",
+        nuclear_substepping="global",  # exercises whole-step refinement
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=1.0,
+        minimum_nuclear_time_step=0.25,
+        simulation_time=1.0,
+        electronic_method="custom",
         nuclear_masses=(1.0, 1.0e30, 1.0e30),
         classical_energy_tolerance=1.0e-3,
         run_directory=tmp_path / "adaptive-classical",
@@ -198,12 +231,12 @@ def test_classical_energy_violation_retries_velocity_verlet_transactionally(tmp_
     runner = SimulationRunner(config, CallableProvider(harmonic_provider))
     result = runner.propagate(stop_after_step=1)
     refinements = [
-        event for event in result.events
-        if event.get("kind") == "nuclear_step_refinement"
+        event for event in result.events if event.get("kind") == "nuclear_step_refinement"
     ]
     assert result.state.quantum_time == pytest.approx(0.25)
     assert [(event["from_dt"], event["to_dt"]) for event in refinements] == [
-        (1.0, 0.5), (0.5, 0.25),
+        (1.0, 0.5),
+        (0.5, 0.25),
     ]
     assert all("classical energy violation" in event["reason"] for event in refinements)
     assert result.state.step == 1
@@ -215,8 +248,7 @@ def test_classical_energy_violation_retries_velocity_verlet_transactionally(tmp_
             handle["steps/00000000"].attrs["quantum_energy"]
         )
         assert endpoint.attrs["quantum_energy_drift"] == pytest.approx(
-            endpoint.attrs["quantum_energy"]
-            - endpoint.attrs["quantum_energy_reference"]
+            endpoint.attrs["quantum_energy"] - endpoint.attrs["quantum_energy_reference"]
         )
         assert endpoint["classical_reference_energy"][0] == pytest.approx(0.5)
         assert endpoint["classical_energy_drift"][0] == pytest.approx(
@@ -237,9 +269,16 @@ def test_classical_energy_adaptation_stops_with_diagnostic_at_floor(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nadaptive floor\nH 1 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=1.0, minimum_nuclear_time_step=0.5,
-        simulation_time=1.0, electronic_method="custom",
+        nuclear_substepping="global",  # exercises whole-step refinement
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=1.0,
+        minimum_nuclear_time_step=0.5,
+        simulation_time=1.0,
+        electronic_method="custom",
         nuclear_masses=(1.0, 1.0e30, 1.0e30),
         classical_energy_tolerance=1.0e-3,
         run_directory=tmp_path / "adaptive-floor",
@@ -251,9 +290,7 @@ def test_classical_energy_adaptation_stops_with_diagnostic_at_floor(tmp_path):
         (config.run_directory / "checkpoint/current/checkpoint.json").read_text()
     )
     assert checkpoint["runtime"]["active_step_snapshot"] is not None
-    assert checkpoint["runtime"]["forced_nuclear_time_steps"] == {
-        "0.000000000000": 0.5
-    }
+    assert checkpoint["runtime"]["forced_nuclear_time_steps"] == {"0.000000000000": 0.5}
     runner.close()
 
 
@@ -261,18 +298,22 @@ def test_quantum_energy_policy_records_or_rejects_without_changing_amplitudes(tm
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nquantum energy policy\nH 0 0 0\n")
     base = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=1.0, simulation_time=0.0,
-        electronic_method="custom", energy_tolerance=1.0e-3,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=1.0,
+        simulation_time=0.0,
+        electronic_method="custom",
+        energy_tolerance=1.0e-3,
         run_directory=tmp_path / "quantum-record",
     )
     runner = SimulationRunner(base, CallableProvider(flat_provider))
     runner.state.matrices = MatrixSet(np.eye(1), np.zeros((1, 1)), np.zeros((1, 1)))
     runner._check_quantum_energy()
-    before = runner.state.amplitudes.copy()
-    runner.state.matrices = MatrixSet(
-        np.eye(1), np.asarray([[2.0e-3]]), np.zeros((1, 1))
-    )
+    before = runner.state.amplitudes.clone()
+    runner.state.matrices = MatrixSet(np.eye(1), np.asarray([[2.0e-3]]), np.zeros((1, 1)))
     runner._check_quantum_energy()
     assert np.array_equal(runner.state.amplitudes, before)
     assert runner.state.events[-1]["kind"] == "quantum_energy_threshold"
@@ -289,9 +330,7 @@ def test_quantum_energy_policy_records_or_rejects_without_changing_amplitudes(tm
     )
     strict.state.matrices = MatrixSet(np.eye(1), np.zeros((1, 1)), np.zeros((1, 1)))
     strict._check_quantum_energy()
-    strict.state.matrices = MatrixSet(
-        np.eye(1), np.asarray([[2.0e-3]]), np.zeros((1, 1))
-    )
+    strict.state.matrices = MatrixSet(np.eye(1), np.asarray([[2.0e-3]]), np.zeros((1, 1)))
     with pytest.raises(RuntimeError, match="quantum energy violation"):
         strict._check_quantum_energy()
     strict.close()
@@ -301,9 +340,16 @@ def test_short_run_writes_history_and_exact_checkpoint(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=0.05, simulation_time=0.1,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=0.05,
+        simulation_time=0.1,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "run",
     )
     provider = CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True))
@@ -349,9 +395,15 @@ def test_short_run_writes_history_and_exact_checkpoint(tmp_path):
     assert populations.shape == (3, 3)
     assert np.allclose(populations[:, 1:].sum(axis=1), 1.0, atol=1e-10)
 
-    restarted = run(config, CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True)), restart=True)
+    restarted = run(
+        config,
+        CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True)),
+        restart=True,
+    )
     assert restarted.state.step == result.state.step
-    assert [t.identifier for t in restarted.state.trajectories] == [t.identifier for t in result.state.trajectories]
+    assert [t.identifier for t in restarted.state.trajectories] == [
+        t.identifier for t in result.state.trajectories
+    ]
     assert np.array_equal(restarted.state.amplitudes, result.state.amplitudes)
     assert np.array_equal(restarted.state.matrices.hamiltonian, result.state.matrices.hamiltonian)
 
@@ -360,9 +412,17 @@ def test_interrupted_restart_matches_uninterrupted_run(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     base = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=0.05, simulation_time=0.15, random_seed=77,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=0.05,
+        simulation_time=0.15,
+        random_seed=77,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "resumed",
     )
     capabilities = ProviderCapabilities(nacs=True)
@@ -374,10 +434,15 @@ def test_interrupted_restart_matches_uninterrupted_run(tmp_path):
         replace(base, run_directory=tmp_path / "uninterrupted"),
         CallableProvider(flat_provider, capabilities=capabilities),
     )
-    assert [t.identifier for t in resumed.state.trajectories] == [t.identifier for t in uninterrupted.state.trajectories]
+    assert [t.identifier for t in resumed.state.trajectories] == [
+        t.identifier for t in uninterrupted.state.trajectories
+    ]
     assert np.array_equal(resumed.state.amplitudes, uninterrupted.state.amplitudes)
     assert np.array_equal(resumed.state.matrices.overlap, uninterrupted.state.matrices.overlap)
-    assert RunDataset(resumed.history).populations().tolist() == RunDataset(uninterrupted.history).populations().tolist()
+    assert (
+        RunDataset(resumed.history).populations().tolist()
+        == RunDataset(uninterrupted.history).populations().tolist()
+    )
 
 
 def test_mid_outer_step_failure_rolls_back_before_restart(tmp_path, monkeypatch):
@@ -386,9 +451,17 @@ def test_mid_outer_step_failure_rolls_back_before_restart(tmp_path, monkeypatch)
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=0.05, simulation_time=0.15, random_seed=19,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=0.05,
+        simulation_time=0.15,
+        random_seed=19,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "failed-step",
     )
     capabilities = ProviderCapabilities(nacs=True)
@@ -405,9 +478,7 @@ def test_mid_outer_step_failure_rolls_back_before_restart(tmp_path, monkeypatch)
     monkeypatch.setattr(simulation_module, "adaptive_cayley_step", fail_once)
     with np.testing.assert_raises_regex(RuntimeError, "injected outer-step failure"):
         run(config, CallableProvider(flat_provider, capabilities=capabilities))
-    failed = json.loads(
-        (config.run_directory / "checkpoint/current/checkpoint.json").read_text()
-    )
+    failed = json.loads((config.run_directory / "checkpoint/current/checkpoint.json").read_text())
     assert failed["runtime"]["active_step_snapshot"] is not None
     assert failed["trajectories"][0]["time"] == 0.05
     assert failed["quantum_time"] == 0.05
@@ -415,27 +486,25 @@ def test_mid_outer_step_failure_rolls_back_before_restart(tmp_path, monkeypatch)
         assert sorted(handle["steps"]) == ["00000000"]
 
     monkeypatch.setattr(simulation_module, "adaptive_cayley_step", original)
-    resumed = run(
-        config, CallableProvider(flat_provider, capabilities=capabilities), restart=True
-    )
+    resumed = run(config, CallableProvider(flat_provider, capabilities=capabilities), restart=True)
     uninterrupted = run(
         replace(config, run_directory=tmp_path / "uninterrupted-step"),
         CallableProvider(flat_provider, capabilities=capabilities),
     )
     assert np.array_equal(resumed.state.amplitudes, uninterrupted.state.amplitudes)
-    assert np.array_equal(resumed.state.matrices.hamiltonian, uninterrupted.state.matrices.hamiltonian)
+    assert np.array_equal(
+        resumed.state.matrices.hamiltonian, uninterrupted.state.matrices.hamiltonian
+    )
     assert resumed.state.events == uninterrupted.state.events
     resumed_metadata = json.loads((resumed.checkpoint / "checkpoint.json").read_text())
-    uninterrupted_metadata = json.loads(
-        (uninterrupted.checkpoint / "checkpoint.json").read_text()
-    )
+    uninterrupted_metadata = json.loads((uninterrupted.checkpoint / "checkpoint.json").read_text())
     assert resumed_metadata["queue"] == uninterrupted_metadata["queue"]
     assert resumed_metadata["rng_state"] == uninterrupted_metadata["rng_state"]
 
 
 def localized_coupling_provider(request):
     coordinate = request.geometry[0, 0]
-    coupling = 2.0 * np.exp(-(coordinate / 0.18) ** 2)
+    coupling = 2.0 * np.exp(-((coordinate / 0.18) ** 2))
     nacs = np.zeros((2, 2, 1, 3), complex)
     nacs[1, 0, 0, 0] = coupling
     nacs[0, 1] = -nacs[1, 0].conj()
@@ -452,12 +521,24 @@ def test_spawn_rolls_back_and_replays_coupled_amplitudes_across_restart(tmp_path
     xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
     momenta.write_text("185 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=1, time_step=1.0, simulation_time=12.0,
-        initial_condition="file", momenta=momenta, electronic_method="custom",
-        coupling_mode="nac", spawn_threshold=0.03, population_to_spawn=0.05,
-        spawn_cooldown=100.0, spawn_overlap_max=0.99, max_trajectories=2,
-        norm_tolerance=1e-4, run_directory=tmp_path / "resumed",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=1,
+        time_step=1.0,
+        simulation_time=12.0,
+        initial_condition="file",
+        momenta=momenta,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=0.03,
+        population_to_spawn=0.05,
+        spawn_cooldown=100.0,
+        spawn_overlap_max=0.99,
+        max_trajectories=2,
+        norm_tolerance=1e-4,
+        run_directory=tmp_path / "resumed",
     )
     capabilities = ProviderCapabilities(nacs=True)
     partial = SimulationRunner(
@@ -498,12 +579,24 @@ def test_injected_replay_failure_restarts_from_transaction_entry(tmp_path, monke
     xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
     momenta.write_text("185 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=1, time_step=1.0, simulation_time=12.0,
-        initial_condition="file", momenta=momenta, electronic_method="custom",
-        coupling_mode="nac", spawn_threshold=0.03, population_to_spawn=0.05,
-        spawn_cooldown=100.0, spawn_overlap_max=0.99, max_trajectories=2,
-        norm_tolerance=1e-4, run_directory=tmp_path / "failed-replay",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=1,
+        time_step=1.0,
+        simulation_time=12.0,
+        initial_condition="file",
+        momenta=momenta,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=0.03,
+        population_to_spawn=0.05,
+        spawn_cooldown=100.0,
+        spawn_overlap_max=0.99,
+        max_trajectories=2,
+        norm_tolerance=1e-4,
+        run_directory=tmp_path / "failed-replay",
     )
     capabilities = ProviderCapabilities(nacs=True)
     original = simulation_module.adaptive_cayley_step
@@ -529,7 +622,8 @@ def test_injected_replay_failure_restarts_from_transaction_entry(tmp_path, monke
 
     monkeypatch.setattr(simulation_module, "adaptive_cayley_step", original)
     resumed = run(
-        config, CallableProvider(localized_coupling_provider, capabilities=capabilities),
+        config,
+        CallableProvider(localized_coupling_provider, capabilities=capabilities),
         restart=True,
     )
     uninterrupted = run(
@@ -538,12 +632,8 @@ def test_injected_replay_failure_restarts_from_transaction_entry(tmp_path, monke
     )
     assert np.allclose(resumed.state.amplitudes, uninterrupted.state.amplitudes, atol=1e-12)
     assert resumed.state.events == uninterrupted.state.events
-    resumed_metadata = json.loads(
-        (resumed.checkpoint / "checkpoint.json").read_text()
-    )
-    uninterrupted_metadata = json.loads(
-        (uninterrupted.checkpoint / "checkpoint.json").read_text()
-    )
+    resumed_metadata = json.loads((resumed.checkpoint / "checkpoint.json").read_text())
+    uninterrupted_metadata = json.loads((uninterrupted.checkpoint / "checkpoint.json").read_text())
     assert resumed_metadata["queue"] == uninterrupted_metadata["queue"]
     assert resumed_metadata["rng_state"] == uninterrupted_metadata["rng_state"]
 
@@ -559,9 +649,16 @@ def test_endpoint_electronic_results_are_reused(tmp_path):
         return flat_provider(request)
 
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=0.05, simulation_time=0.1,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=0.05,
+        simulation_time=0.1,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "counting-run",
     )
     run(config, CallableProvider(counting_provider, capabilities=ProviderCapabilities(nacs=True)))
@@ -590,9 +687,16 @@ def test_centroid_evaluations_reuse_pair_wavefunction_state(tmp_path):
         )
 
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=0.1, simulation_time=0.1,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=0.1,
+        simulation_time=0.1,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "tracking",
     )
     runner = SimulationRunner(
@@ -617,9 +721,16 @@ def test_centroid_requests_only_the_required_properties(tmp_path):
         return flat_provider(request)
 
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=1.0, simulation_time=1.0,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=1.0,
+        simulation_time=1.0,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "selective-centroid",
     )
     runner = SimulationRunner(
@@ -643,9 +754,16 @@ def test_run_dataset_exposes_sparse_work_telemetry(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ntelemetry\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=0.05, simulation_time=0.05,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=0.05,
+        simulation_time=0.05,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "telemetry-run",
     )
     result = run(
@@ -665,11 +783,20 @@ def test_canonical_nuclear_step_selection_and_refinement(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nstep control\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=1, time_step=20.0, coupling_time_step=5.0,
-        minimum_nuclear_time_step=0.625, simulation_time=40.0,
-        electronic_method="custom", coupling_mode="nac", spawn_metric="nac_norm",
-        spawn_threshold=3.0, run_directory=tmp_path / "steps",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=1,
+        time_step=20.0,
+        coupling_time_step=5.0,
+        minimum_nuclear_time_step=0.625,
+        simulation_time=40.0,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_metric="nac_norm",
+        spawn_threshold=3.0,
+        run_directory=tmp_path / "steps",
     )
     runner = SimulationRunner(
         config, CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True))
@@ -678,7 +805,9 @@ def test_canonical_nuclear_step_selection_and_refinement(tmp_path):
     nacs[0, 1, 0, 0] = 4.0
     nacs[1, 0] = -nacs[0, 1].conj()
     runner.state.trajectories[0].electronic = ElectronicStructureResult(
-        energies=np.array([0.0, 0.01]), gradients=np.zeros((2, 1, 3)), nacs=nacs,
+        energies=np.array([0.0, 0.01]),
+        gradients=np.zeros((2, 1, 3)),
+        nacs=nacs,
     ).validate(runner._request(np.zeros((1, 3)), 1, 0.0))
     assert runner._nuclear_time_step(40.0) == 5.0
     assert runner._refined_nuclear_time_step(20.0) == 10.0
@@ -693,7 +822,10 @@ def test_canonical_nuclear_step_selection_and_refinement(tmp_path):
         CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True)),
     )
     assert canonical_runner._regularization_ladder() == (
-        1.0e-4, 1.0e-5, 1.0e-6, 1.0e-8,
+        1.0e-4,
+        1.0e-5,
+        1.0e-6,
+        1.0e-8,
     )
     runner.forced_nuclear_time_steps = {"5.000000000000": 1.25}
     runner.replay_suppressed = {(runner.state.trajectories[0].identifier, 0): 7.5}
@@ -706,21 +838,16 @@ def test_canonical_nuclear_step_selection_and_refinement(tmp_path):
     runner.centroid_nac_previous.clear()
     runner._restore_spawn_snapshot(snapshot)
     assert runner.forced_nuclear_time_steps == {"5.000000000000": 1.25}
-    assert runner.replay_suppressed == {
-        (runner.state.trajectories[0].identifier, 0): 7.5
-    }
+    assert runner.replay_suppressed == {(runner.state.trajectories[0].identifier, 0): 7.5}
     assert runner.quantum_energy_gate_active
-    assert np.array_equal(
-        runner.centroid_nac_previous["pair"], np.asarray([[1.0, 2.0j]])
-    )
+    assert np.array_equal(runner.centroid_nac_previous["pair"], np.asarray([[1.0, 2.0j]]))
     runner.close()
     canonical_runner.close()
 
 
 def test_endpoint_energy_gradient_rejection_refines_complete_nuclear_interval(tmp_path):
     fixture = json.loads(
-        (Path(__file__).parent / "data" / "ethylene_seed87063_continuity_failure.json")
-        .read_text()
+        (Path(__file__).parent / "data" / "ethylene_seed87063_continuity_failure.json").read_text()
     )
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ncontinuity refinement\nH 1 0 0\n")
@@ -752,16 +879,25 @@ def test_endpoint_energy_gradient_rejection_refines_complete_nuclear_interval(tm
         )
 
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=20.0, coupling_time_step=5.0,
-        minimum_nuclear_time_step=0.625, simulation_time=20.0,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
-        energy_tolerance=0.005, run_directory=tmp_path / "continuity-refinement",
+        nuclear_substepping="global",  # exercises whole-step refinement
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=20.0,
+        coupling_time_step=5.0,
+        minimum_nuclear_time_step=0.625,
+        simulation_time=20.0,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
+        energy_tolerance=0.005,
+        run_directory=tmp_path / "continuity-refinement",
     )
     result = run(config, CallableProvider(curvature_provider))
     refinements = [
-        event for event in result.events
-        if event.get("kind") == "nuclear_step_refinement"
+        event for event in result.events if event.get("kind") == "nuclear_step_refinement"
     ]
     assert result.state.quantum_time == 20.0
     assert refinements[0]["from_dt"] == 20.0
@@ -772,8 +908,9 @@ def test_endpoint_energy_gradient_rejection_refines_complete_nuclear_interval(tm
 
 def test_spawn_child_backprop_refines_rejected_interval_transactionally(tmp_path):
     fixture = json.loads(
-        (Path(__file__).parent / "data" / "ethylene_seed87063_spawn_backprop_failure.json")
-        .read_text()
+        (
+            Path(__file__).parent / "data" / "ethylene_seed87063_spawn_backprop_failure.json"
+        ).read_text()
     )
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nspawn backprop refinement\nH 0 0 0\n")
@@ -782,9 +919,7 @@ def test_spawn_child_backprop_refines_rejected_interval_transactionally(tmp_path
 
     def continuity_provider(request):
         previous_time = (
-            None
-            if request.previous is None
-            else wavefunction_times[request.previous.identifier]
+            None if request.previous is None else wavefunction_times[request.previous.identifier]
         )
         interval = 0.0 if previous_time is None else abs(request.time - previous_time)
         calls.append((request.time, interval))
@@ -803,10 +938,17 @@ def test_spawn_child_backprop_refines_rejected_interval_transactionally(tmp_path
         )
 
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=2.0, coupling_time_step=2.0,
-        minimum_nuclear_time_step=1.0, simulation_time=4.0,
-        electronic_method="custom", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=2.0,
+        coupling_time_step=2.0,
+        minimum_nuclear_time_step=1.0,
+        simulation_time=4.0,
+        electronic_method="custom",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "spawn-backprop-refinement",
     )
     runner = SimulationRunner(config, CallableProvider(continuity_provider))
@@ -815,8 +957,7 @@ def test_spawn_child_backprop_refines_rejected_interval_transactionally(tmp_path
     propagated = runner._backpropagate_spawn_child(child, 0.0)
 
     refinements = [
-        event for event in runner.state.events
-        if event.get("kind") == "spawn_backprop_refinement"
+        event for event in runner.state.events if event.get("kind") == "spawn_backprop_refinement"
     ]
     assert propagated.time == pytest.approx(0.0)
     assert all(event["from_dt"] == 2.0 for event in refinements)
@@ -828,20 +969,26 @@ def test_spawn_child_backprop_refines_rejected_interval_transactionally(tmp_path
     runner.close()
 
 
-def test_endpoint_centroid_continuity_rejection_refines_complete_interval(
-    tmp_path, monkeypatch
-):
+def test_endpoint_centroid_continuity_rejection_refines_complete_interval(tmp_path, monkeypatch):
     fixture = json.loads(
-        (Path(__file__).parent / "data" / "ethylene_seed87063_spawn_backprop_failure.json")
-        .read_text()
+        (
+            Path(__file__).parent / "data" / "ethylene_seed87063_spawn_backprop_failure.json"
+        ).read_text()
     )
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ncentroid refinement\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=1,
-        initial_state=0, time_step=2.0, coupling_time_step=2.0,
-        minimum_nuclear_time_step=1.0, simulation_time=2.0,
-        electronic_method="custom", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=1,
+        initial_state=0,
+        time_step=2.0,
+        coupling_time_step=2.0,
+        minimum_nuclear_time_step=1.0,
+        simulation_time=2.0,
+        electronic_method="custom",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "centroid-refinement",
     )
     runner = SimulationRunner(config, CallableProvider(flat_provider))
@@ -863,8 +1010,7 @@ def test_endpoint_centroid_continuity_rejection_refines_complete_interval(
     monkeypatch.setattr(runner, "_build_matrices", reject_first_endpoint)
     result = runner.propagate()
     refinements = [
-        event for event in result.events
-        if event.get("kind") == "nuclear_step_refinement"
+        event for event in result.events if event.get("kind") == "nuclear_step_refinement"
     ]
     assert result.state.quantum_time == 2.0
     assert refinements[0]["from_dt"] == 2.0
@@ -891,9 +1037,16 @@ def test_centroid_nac_parallel_transport_removes_provider_phase_flips(tmp_path):
         )
 
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=1.0, simulation_time=0.0,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=1.0,
+        simulation_time=0.0,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         run_directory=tmp_path / "centroid-nac-phase",
     )
     runner = SimulationRunner(
@@ -906,13 +1059,9 @@ def test_centroid_nac_parallel_transport_removes_provider_phase_flips(tmp_path):
     left = runner.state.trajectories[0]
     right = left.copy_child(1, left.momenta)
     first = runner._evaluate_centroid(left, right, np.zeros((1, 3)))
-    second = runner._evaluate_centroid(
-        left, right, np.asarray([[0.1, 0.0, 0.0]])
-    )
+    second = runner._evaluate_centroid(left, right, np.asarray([[0.1, 0.0, 0.0]]))
     assert np.allclose(first.nac_between(0, 1), second.nac_between(0, 1))
-    assert np.allclose(
-        second.metadata["centroid_nac_parallel_transport_phase"], -1.0
-    )
+    assert np.allclose(second.metadata["centroid_nac_parallel_transport_phase"], -1.0)
     runner.close()
 
 
@@ -928,17 +1077,22 @@ def test_centroid_nac_phase_tracking_skips_gap_screened_pair(tmp_path):
         )
 
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=1.0, simulation_time=0.0,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=1.0,
+        simulation_time=0.0,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
         nac_gap_threshold=0.01,
         run_directory=tmp_path / "screened-centroid-nac",
     )
     runner = SimulationRunner(
         config,
-        CallableProvider(
-            screened_provider, capabilities=ProviderCapabilities(nacs=True)
-        ),
+        CallableProvider(screened_provider, capabilities=ProviderCapabilities(nacs=True)),
     )
     left = runner.state.trajectories[0]
     right = left.copy_child(1, left.momenta)
@@ -952,11 +1106,19 @@ def test_gap_screening_closes_active_spawn_window(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nspawn screen boundary\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=1, time_step=1.0, simulation_time=0.0,
-        electronic_method="custom", coupling_mode="nac",
-        spawn_metric="projected", spawn_threshold=0.01,
-        max_energy_gap=0.01, run_directory=tmp_path / "spawn-screen-boundary",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=1,
+        time_step=1.0,
+        simulation_time=0.0,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_metric="projected",
+        spawn_threshold=0.01,
+        max_energy_gap=0.01,
+        run_directory=tmp_path / "spawn-screen-boundary",
     )
     runner = SimulationRunner(
         config,
@@ -968,19 +1130,19 @@ def test_gap_screening_closes_active_spawn_window(tmp_path):
     nacs[1, 0, 0, 0] = 0.02
     nacs[0, 1] = -nacs[1, 0].conj()
     trajectory.electronic = ElectronicStructureResult(
-        energies=np.array([0.0, 0.005]), nacs=nacs,
+        energies=np.array([0.0, 0.005]),
+        nacs=nacs,
         nac_mask=np.array([[False, True], [True, False]]),
     )
-    runner.state.matrices = MatrixSet(
-        np.eye(1), np.zeros((1, 1)), np.zeros((1, 1))
-    )
+    runner.state.matrices = MatrixSet(np.eye(1), np.zeros((1, 1)), np.zeros((1, 1)))
     assert runner._observe_spawning() == []
     key = (trajectory.identifier, 0)
     assert key in runner.monitor.pending
     assert runner.active_spawn_snapshot is not None
 
     trajectory.electronic = ElectronicStructureResult(
-        energies=np.array([0.0, 0.02]), nacs=nacs,
+        energies=np.array([0.0, 0.02]),
+        nacs=nacs,
         nac_mask=np.zeros((2, 2), bool),
     )
     completed = runner._observe_spawning()
@@ -996,10 +1158,17 @@ def test_deferred_replay_candidate_blocks_duplicate_window(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ndeferred spawn\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=1, time_step=1.0, simulation_time=0.0,
-        electronic_method="custom", coupling_mode="nac",
-        spawn_metric="projected", spawn_threshold=0.01,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=1,
+        time_step=1.0,
+        simulation_time=0.0,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_metric="projected",
+        spawn_threshold=0.01,
         run_directory=tmp_path / "deferred-spawn",
     )
     runner = SimulationRunner(
@@ -1012,17 +1181,21 @@ def test_deferred_replay_candidate_blocks_duplicate_window(tmp_path):
     nacs[1, 0, 0, 0] = 0.02
     nacs[0, 1] = -nacs[1, 0].conj()
     trajectory.electronic = ElectronicStructureResult(
-        energies=np.array([0.0, 0.005]), nacs=nacs,
+        energies=np.array([0.0, 0.005]),
+        nacs=nacs,
         nac_mask=np.array([[False, True], [True, False]]),
     )
-    runner.state.matrices = MatrixSet(
-        np.eye(1), np.zeros((1, 1)), np.zeros((1, 1))
-    )
+    runner.state.matrices = MatrixSet(np.eye(1), np.zeros((1, 1)), np.zeros((1, 1)))
     runner.deferred_spawns.append(
         SpawnCandidate(
-            0, 0, 0.02, 0.0, trajectory.positions.copy(),
-            trajectory.momenta.copy(), nacs[1, 0].copy(),
-            trajectory.electronic.energies.copy(),
+            0,
+            0,
+            0.02,
+            0.0,
+            trajectory.positions.clone(),
+            trajectory.momenta.clone(),
+            nacs[1, 0].copy(),
+            trajectory.electronic.energies.clone(),
             parent_id=trajectory.identifier,
         )
     )
@@ -1037,10 +1210,18 @@ def test_replay_history_is_hidden_until_transaction_commit(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=0.05, simulation_time=0.1,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
-        write_xyz=True, run_directory=tmp_path / "transaction",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=0.05,
+        simulation_time=0.1,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
+        write_xyz=True,
+        run_directory=tmp_path / "transaction",
     )
     runner = SimulationRunner(
         config, CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True))
@@ -1050,7 +1231,8 @@ def test_replay_history_is_hidden_until_transaction_commit(tmp_path):
     runner.writer.write_step(result.state, config.num_states, {"quantum_substeps": 8})
     assert [step["step"] for step in RunDataset(result.history).steps()] == [0, 1]
     assert sorted(path.name for path in (result.run_directory / "geometries").glob("step-*")) == [
-        "step-00000000", "step-00000001",
+        "step-00000000",
+        "step-00000001",
     ]
     with (result.run_directory / "readable/populations.csv").open(newline="") as stream:
         assert [int(row["step"]) for row in csv.DictReader(stream)] == [0, 1]
@@ -1062,7 +1244,9 @@ def test_replay_history_is_hidden_until_transaction_commit(tmp_path):
     runner.writer.commit_replay("test-window", 2)
     assert [step["step"] for step in RunDataset(result.history).steps()] == [0, 1, 2]
     assert sorted(path.name for path in (result.run_directory / "geometries").glob("step-*")) == [
-        "step-00000000", "step-00000001", "step-00000002",
+        "step-00000000",
+        "step-00000001",
+        "step-00000002",
     ]
     with (result.run_directory / "readable/populations.csv").open(newline="") as stream:
         assert [int(row["step"]) for row in csv.DictReader(stream)] == [0, 1, 2]
@@ -1075,10 +1259,18 @@ def test_entry_overlap_rejects_back_spawn_without_mutating_parent(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=0.05, simulation_time=0.1,
-        electronic_method="custom", coupling_mode="nac", spawn_threshold=1e9,
-        spawn_overlap_max=0.8, run_directory=tmp_path / "entry-overlap",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=0.05,
+        simulation_time=0.1,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
+        spawn_overlap_max=0.8,
+        run_directory=tmp_path / "entry-overlap",
     )
     runner = SimulationRunner(
         config, CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True))
@@ -1090,9 +1282,16 @@ def test_entry_overlap_rejects_back_spawn_without_mutating_parent(tmp_path):
     runner._capture_spawn_snapshot((parent.identifier, 1))
     existing.positions[0, 0] = 10.0
     candidate = SpawnCandidate(
-        0, 1, 0.2, 0.0, parent.positions.copy(), parent.momenta.copy(),
-        np.array([[1.0, 0.0, 0.0]]), np.array([0.0, 0.0]),
-        entry_time=0.0, parent_id=parent.identifier,
+        0,
+        1,
+        0.2,
+        0.0,
+        parent.positions.clone(),
+        parent.momenta.clone(),
+        np.array([[1.0, 0.0, 0.0]]),
+        np.array([0.0, 0.0]),
+        entry_time=0.0,
+        parent_id=parent.identifier,
     )
     runner._spawn(candidate)
     assert parent.spawn_count == 0

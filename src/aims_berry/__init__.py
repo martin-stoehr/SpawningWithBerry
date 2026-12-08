@@ -1,7 +1,8 @@
 """Public API for :mod:`aims_berry`."""
 
-from .config import ConfigError, SimulationConfig, load_config
 from ._version import __version__, version_info
+from .config import ConfigError, SimulationConfig, load_config
+from .core import GaussianBasis, MatrixSet, SimulationState, TrajectoryBasisFunction
 from .electronic.base import (
     ElectronicProperties,
     ElectronicStructureProvider,
@@ -10,7 +11,7 @@ from .electronic.base import (
     ProviderCapabilities,
 )
 from .electronic.callable import CallableProvider
-from .core import GaussianBasis, MatrixSet, SimulationState, TrajectoryBasisFunction
+from .ensemble import EnsembleResult, run_ensemble
 from .simulation import SimulationResult, run
 
 __all__ = [
@@ -20,15 +21,17 @@ __all__ = [
     "ElectronicStructureProvider",
     "ElectronicStructureRequest",
     "ElectronicStructureResult",
-    "ProviderCapabilities",
+    "EnsembleResult",
     "GaussianBasis",
     "MatrixSet",
-    "SimulationState",
+    "ProviderCapabilities",
     "SimulationConfig",
     "SimulationResult",
+    "SimulationState",
     "TrajectoryBasisFunction",
+    "__version__",
     "load_config",
     "run",
-    "__version__",
+    "run_ensemble",
     "version_info",
 ]

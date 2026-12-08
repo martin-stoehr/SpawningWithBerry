@@ -10,8 +10,13 @@ from .config import BOHR_PER_ANGSTROM, ConfigError
 
 ATOMIC_NUMBERS = {"H": 1, "C": 6, "N": 7, "O": 8, "F": 9, "S": 16, "Cl": 17}
 ATOMIC_MASSES_AMU = {
-    "H": 1.00784, "C": 12.011, "N": 14.007, "O": 15.999,
-    "F": 18.998403163, "S": 32.06, "Cl": 35.45,
+    "H": 1.00784,
+    "C": 12.011,
+    "N": 14.007,
+    "O": 15.999,
+    "F": 18.998403163,
+    "S": 32.06,
+    "Cl": 35.45,
 }
 GAUSSIAN_WIDTHS = {"H": 6.0, "C": 30.0, "N": 22.0, "O": 22.0, "F": 22.0, "S": 18.0, "Cl": 18.0}
 AMU_TO_ELECTRON_MASS = 1822.888486209
@@ -23,7 +28,7 @@ def read_xyz(path: str | Path, units: str = "angstrom") -> tuple[tuple[str, ...]
         natom = int(lines[0])
     except (IndexError, ValueError) as exc:
         raise ConfigError(f"{path}: invalid XYZ atom count") from exc
-    rows = lines[2:2 + natom]
+    rows = lines[2 : 2 + natom]
     if len(rows) != natom:
         raise ConfigError(f"{path}: expected {natom} atom rows")
     atoms: list[str] = []
@@ -125,4 +130,6 @@ def sample_wigner(
     cart_modes = inv_sqrt_m[:, None] * modes[:, keep]
     displacement = cart_modes @ q
     momentum = np.sqrt(masses_flat) * (modes[:, keep] @ p)
-    return (geometry.reshape(-1) + displacement).reshape(geometry.shape), momentum.reshape(geometry.shape)
+    return (geometry.reshape(-1) + displacement).reshape(geometry.shape), momentum.reshape(
+        geometry.shape
+    )

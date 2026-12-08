@@ -13,8 +13,17 @@ from .quantum import (
 )
 
 __all__ = [
-    "QuantumPropagationError", "QuantumStepResult", "adaptive_cayley_step",
-    "berry_boris_step", "cayley_step", "gaussian_kinetic", "gaussian_momentum",
-    "gaussian_overlap", "metric_norm", "overlap_matrix", "regularized_metric",
-    "rk45_step", "velocity_verlet",
+    "QuantumPropagationError",
+    "QuantumStepResult",
+    "adaptive_cayley_step",
+    "berry_boris_step",
+    "cayley_step",
+    "gaussian_kinetic",
+    "gaussian_momentum",
+    "gaussian_overlap",
+    "metric_norm",
+    "overlap_matrix",
+    "regularized_metric",
+    "rk45_step",
+    "velocity_verlet",
 ]

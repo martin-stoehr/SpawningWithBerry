@@ -12,22 +12,25 @@ import os
 import resource
 import threading
 import time as walltime
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
+from . import backend as B
 from .config import SimulationConfig, config_from_dict
 from .core import MatrixSet, SimulationState, TrajectoryBasisFunction
-from .dynamics.classical import berry_boris_step, velocity_verlet
+from .dynamics.classical import berry_boris_step, verlet_drift, verlet_kick
+from .dynamics.gaussian import pair_centroid
 from .dynamics.hamiltonian import (
     BerryExactHamiltonian,
     SaddlePointHamiltonian,
     npi_time_derivative,
 )
-from .dynamics.gaussian import gaussian_overlap
 from .dynamics.quantum import (
+    GaussianPhases,
     QuantumPropagationError,
     adaptive_cayley_step,
     metric_norm,
@@ -41,24 +44,24 @@ from .electronic.base import (
     ElectronicStructureResult,
     ProviderCapabilityError,
     WavefunctionState,
+    request_on_device,
 )
-from .geometry import atomic_numbers, masses_and_widths, read_momenta, read_xyz, sample_wigner
 from .gauge.berry import GaugeTracker, transform_nacs
+from .geometry import atomic_numbers, masses_and_widths, read_momenta, read_xyz, sample_wigner
 from .io.storage import CheckpointManager, HDF5Writer
 from .spawning import (
     SpawnCandidate,
     SpawnMonitor,
-    make_coupling_optimized_child,
     make_child,
+    make_coupling_optimized_child,
     make_isotropic_child,
-    overlaps_existing,
     nac_norm,
-    prune_by_overlap,
+    overlaps_existing,
     projected_coupling,
+    prune_by_overlap,
     trajectory_populations,
 )
 from .tasks import SerialExecutor, Task, TaskKind, TaskQueue
-
 
 _WORKER_PROVIDER: ElectronicStructureProvider | None = None
 
@@ -83,10 +86,10 @@ class SimulationResult:
     events: tuple[dict[str, Any], ...]
 
 
-def _array_payload(value: np.ndarray | None) -> dict[str, Any] | None:
+def _array_payload(value: torch.Tensor | np.ndarray | None) -> dict[str, Any] | None:
     if value is None:
         return None
-    array = np.asarray(value)
+    array = B.to_numpy(value)
     payload: dict[str, Any] = {"real": array.real.tolist(), "shape": list(array.shape)}
     if np.iscomplexobj(array):
         payload["imag"] = array.imag.tolist()
@@ -106,38 +109,47 @@ def _state_payload(state: SimulationState) -> dict[str, Any]:
     trajectories = []
     for trajectory in state.trajectories:
         electronic = trajectory.electronic
-        trajectories.append({
-            "positions": _array_payload(trajectory.positions),
-            "momenta": _array_payload(trajectory.momenta),
-            "widths": _array_payload(trajectory.widths),
-            "masses": _array_payload(trajectory.masses),
-            "state": trajectory.state,
-            "time": trajectory.time,
-            "label": trajectory.label,
-            "identifier": trajectory.identifier,
-            "parent_id": trajectory.parent_id,
-            "generation": trajectory.generation,
-            "phase": trajectory.phase,
-            "last_spawn_time": trajectory.last_spawn_time,
-            "spawn_count": trajectory.spawn_count,
-            "wavefunction_id": (
-                trajectory.previous_wavefunction.identifier
-                if trajectory.previous_wavefunction is not None else None
-            ),
-            "electronic": None if electronic is None else {
-                "energies": _array_payload(electronic.energies),
-                "gradients": _array_payload(electronic.gradients),
-                "gradient_mask": _array_payload(electronic.gradient_mask),
-                "nacs": _array_payload(electronic.nacs),
-                "nac_mask": _array_payload(electronic.nac_mask),
-                "state_overlaps": _array_payload(electronic.state_overlaps),
-            },
-        })
-    matrices = None if state.matrices is None else {
-        "S": _array_payload(state.matrices.overlap),
-        "H": _array_payload(state.matrices.hamiltonian),
-        "Sdot": _array_payload(state.matrices.sdot),
-    }
+        trajectories.append(
+            {
+                "positions": _array_payload(trajectory.positions),
+                "momenta": _array_payload(trajectory.momenta),
+                "widths": _array_payload(trajectory.widths),
+                "masses": _array_payload(trajectory.masses),
+                "state": trajectory.state,
+                "time": trajectory.time,
+                "label": trajectory.label,
+                "identifier": trajectory.identifier,
+                "parent_id": trajectory.parent_id,
+                "generation": trajectory.generation,
+                "phase": trajectory.phase,
+                "last_spawn_time": trajectory.last_spawn_time,
+                "spawn_count": trajectory.spawn_count,
+                "wavefunction_id": (
+                    trajectory.previous_wavefunction.identifier
+                    if trajectory.previous_wavefunction is not None
+                    else None
+                ),
+                "electronic": None
+                if electronic is None
+                else {
+                    "energies": _array_payload(electronic.energies),
+                    "gradients": _array_payload(electronic.gradients),
+                    "gradient_mask": _array_payload(electronic.gradient_mask),
+                    "nacs": _array_payload(electronic.nacs),
+                    "nac_mask": _array_payload(electronic.nac_mask),
+                    "state_overlaps": _array_payload(electronic.state_overlaps),
+                },
+            }
+        )
+    matrices = (
+        None
+        if state.matrices is None
+        else {
+            "S": _array_payload(state.matrices.overlap),
+            "H": _array_payload(state.matrices.hamiltonian),
+            "Sdot": _array_payload(state.matrices.sdot),
+        }
+    )
     return {
         "trajectories": trajectories,
         "amplitudes": _array_payload(state.amplitudes),
@@ -163,30 +175,36 @@ def _state_from_payload(payload: dict[str, Any]) -> SimulationState:
                 state_overlaps=_array_from_payload(electronic_payload["state_overlaps"]),
             )
         wavefunction_id = item["wavefunction_id"]
-        trajectories.append(TrajectoryBasisFunction(
-            positions=_array_from_payload(item["positions"]),
-            momenta=_array_from_payload(item["momenta"]),
-            widths=_array_from_payload(item["widths"]),
-            masses=_array_from_payload(item["masses"]),
-            state=item["state"],
-            time=item["time"],
-            label=item["label"],
-            identifier=item["identifier"],
-            parent_id=item["parent_id"],
-            generation=item["generation"],
-            phase=item["phase"],
-            previous_wavefunction=(
-                WavefunctionState(wavefunction_id) if wavefunction_id is not None else None
-            ),
-            electronic=electronic,
-            last_spawn_time=item["last_spawn_time"],
-            spawn_count=item["spawn_count"],
-        ))
+        trajectories.append(
+            TrajectoryBasisFunction(
+                positions=_array_from_payload(item["positions"]),
+                momenta=_array_from_payload(item["momenta"]),
+                widths=_array_from_payload(item["widths"]),
+                masses=_array_from_payload(item["masses"]),
+                state=item["state"],
+                time=item["time"],
+                label=item["label"],
+                identifier=item["identifier"],
+                parent_id=item["parent_id"],
+                generation=item["generation"],
+                phase=item["phase"],
+                previous_wavefunction=(
+                    WavefunctionState(wavefunction_id) if wavefunction_id is not None else None
+                ),
+                electronic=electronic,
+                last_spawn_time=item["last_spawn_time"],
+                spawn_count=item["spawn_count"],
+            )
+        )
     matrices_payload = payload["matrices"]
-    matrices = None if matrices_payload is None else MatrixSet(
-        _array_from_payload(matrices_payload["S"]),
-        _array_from_payload(matrices_payload["H"]),
-        _array_from_payload(matrices_payload["Sdot"]),
+    matrices = (
+        None
+        if matrices_payload is None
+        else MatrixSet(
+            _array_from_payload(matrices_payload["S"]),
+            _array_from_payload(matrices_payload["H"]),
+            _array_from_payload(matrices_payload["Sdot"]),
+        )
     )
     return SimulationState(
         trajectories=trajectories,
@@ -213,7 +231,7 @@ class SpawnReplaySnapshot:
     forced_nuclear_time_steps: dict[str, float] = dataclasses.field(default_factory=dict)
     replay_suppressed: dict[tuple[str, int], float] = dataclasses.field(default_factory=dict)
     quantum_energy_gate_active: bool = False
-    centroid_nacs: dict[str, np.ndarray] = dataclasses.field(default_factory=dict)
+    centroid_nacs: dict[str, torch.Tensor] = dataclasses.field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -229,18 +247,16 @@ class SpawnReplaySnapshot:
             "quantum_norm_reference": self.quantum_norm_reference,
             "forced_nuclear_time_steps": self.forced_nuclear_time_steps,
             "replay_suppressed": {
-                f"{key[0]}:{key[1]}": value
-                for key, value in self.replay_suppressed.items()
+                f"{key[0]}:{key[1]}": value for key, value in self.replay_suppressed.items()
             },
             "quantum_energy_gate_active": self.quantum_energy_gate_active,
             "centroid_nacs": {
-                key: _array_payload(value)
-                for key, value in self.centroid_nacs.items()
+                key: _array_payload(value) for key, value in self.centroid_nacs.items()
             },
         }
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> "SpawnReplaySnapshot":
+    def from_dict(cls, payload: dict[str, Any]) -> SpawnReplaySnapshot:
         return cls(
             key=(str(payload["key"][0]), int(payload["key"][1])),
             state=_state_from_payload(payload["state"]),
@@ -254,9 +270,7 @@ class SpawnReplaySnapshot:
             },
             classical_energy_gate_active={
                 str(key): bool(value)
-                for key, value in payload.get(
-                    "classical_energy_gate_active", {}
-                ).items()
+                for key, value in payload.get("classical_energy_gate_active", {}).items()
             },
             quantum_energy_reference=(
                 None
@@ -276,9 +290,7 @@ class SpawnReplaySnapshot:
                 (key.rsplit(":", 1)[0], int(key.rsplit(":", 1)[1])): float(value)
                 for key, value in payload.get("replay_suppressed", {}).items()
             },
-            quantum_energy_gate_active=bool(
-                payload.get("quantum_energy_gate_active", False)
-            ),
+            quantum_energy_gate_active=bool(payload.get("quantum_energy_gate_active", False)),
             centroid_nacs={
                 str(key): _array_from_payload(value)
                 for key, value in payload.get("centroid_nacs", {}).items()
@@ -304,7 +316,7 @@ class ReplayWindow:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> "ReplayWindow":
+    def from_dict(cls, payload: dict[str, Any]) -> ReplayWindow:
         return cls(
             identifier=str(payload["identifier"]),
             frontier_step=int(payload["frontier_step"]),
@@ -317,9 +329,15 @@ class ReplayWindow:
 def _provider_from_config(config: SimulationConfig) -> ElectronicStructureProvider:
     if config.provider == "pyscf":
         from .electronic.pyscf import from_config
+
         return from_config(config)
+    if config.provider == "seqm":
+        from .electronic.seqm import from_config as seqm_from_config
+
+        return seqm_from_config(config)
     if config.provider in {"berry", "berry_2d"}:
         from .models import BerryModel2DParallelTransport
+
         options = config.provider_option_dict()
         return BerryModel2DParallelTransport(
             energy=float(options.get("energy", 0.02)),
@@ -334,12 +352,18 @@ def _provider_from_config(config: SimulationConfig) -> ElectronicStructureProvid
         try:
             module = importlib.import_module(module_name)
         except ModuleNotFoundError:
-            candidate = config.source.parent / f"{module_name.replace('.', '/')}.py" if config.source else None
+            candidate = (
+                config.source.parent / f"{module_name.replace('.', '/')}.py"
+                if config.source
+                else None
+            )
             if candidate is None or not candidate.is_file():
                 raise
-            spec = importlib.util.spec_from_file_location(f"aims_berry_user_{module_name}", candidate)
+            spec = importlib.util.spec_from_file_location(
+                f"aims_berry_user_{module_name}", candidate
+            )
             if spec is None or spec.loader is None:
-                raise ImportError(f"cannot load custom provider module {candidate}")
+                raise ImportError(f"cannot load custom provider module {candidate}") from None
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
         factory = getattr(module, object_name)
@@ -348,10 +372,20 @@ def _provider_from_config(config: SimulationConfig) -> ElectronicStructureProvid
 
 
 class SimulationRunner:
-    def __init__(self, config: SimulationConfig, provider: ElectronicStructureProvider, *, restart: bool = False):
+    def __init__(
+        self,
+        config: SimulationConfig,
+        provider: ElectronicStructureProvider,
+        *,
+        restart: bool = False,
+    ):
         self.config = config
         self.provider = provider
         self.is_restart = restart
+        self.device = B.set_device(config.device)
+        self.electronic_device = torch.device(config.provider_device)
+        if self.electronic_device.type == "cuda" and self.electronic_device.index is None:
+            self.electronic_device = torch.device("cuda", torch.cuda.current_device())
         self.atoms, initial_positions = read_xyz(config.geometry, config.geometry_units)
         self.atomic_numbers = atomic_numbers(self.atoms)
         masses, widths = masses_and_widths(
@@ -366,7 +400,7 @@ class SimulationRunner:
         self.gauge_tracker = GaugeTracker()
         self.centroid_cache: dict[bytes, ElectronicStructureResult] = {}
         self.centroid_previous: dict[str, WavefunctionState] = {}
-        self.centroid_nac_previous: dict[str, np.ndarray] = {}
+        self.centroid_nac_previous: dict[str, torch.Tensor] = {}
         self.active_spawn_snapshot: SpawnReplaySnapshot | None = None
         self.active_replay: ReplayWindow | None = None
         self.active_step_snapshot: SpawnReplaySnapshot | None = None
@@ -403,9 +437,7 @@ class SimulationRunner:
         self.quantum_energy_reference: float | None = None
         self.quantum_norm_reference: float | None = None
         self.quantum_energy_gate_active = False
-        requested_workers = max(
-            1, int(config.provider_option_dict().get("electronic_workers", 1))
-        )
+        requested_workers = max(1, int(config.provider_option_dict().get("electronic_workers", 1)))
         self.electronic_workers = (
             requested_workers
             if config.provider == "pyscf" and self._coupling_mode() == "nac"
@@ -414,7 +446,9 @@ class SimulationRunner:
         self.run_directory = config.run_directory
         self.run_directory.mkdir(parents=True, exist_ok=True)
         self.task_journal = self.run_directory / "task-journal.jsonl"
-        self.checkpoints = CheckpointManager(self.run_directory / "checkpoint", config.checkpoint_keep)
+        self.checkpoints = CheckpointManager(
+            self.run_directory / "checkpoint", config.checkpoint_keep
+        )
         if restart:
             self.state = self._restore_state()
         else:
@@ -433,7 +467,9 @@ class SimulationRunner:
                 state=config.initial_state,
                 identifier=f"tbf-{config.random_seed:016x}-0000",
             )
-            self.state = SimulationState([trajectory], np.ones(1, dtype=np.complex128))
+            self.state = SimulationState(
+                [trajectory], torch.ones(1, dtype=B.COMPLEX, device=self.device)
+            )
         self.electronic_pool: ProcessPoolExecutor | None = None
         if self.electronic_workers > 1:
             self.electronic_pool = ProcessPoolExecutor(
@@ -457,7 +493,9 @@ class SimulationRunner:
         if self.config.num_states > 1 and mode == "nac" and not self.provider.capabilities.nacs:
             raise ProviderCapabilityError("NAC coupling requested but unavailable")
         if self.config.num_states > 1 and mode == "npi" and not self.provider.capabilities.npi_tdc:
-            raise ProviderCapabilityError("NPI coupling requested but provider overlaps are not certified")
+            raise ProviderCapabilityError(
+                "NPI coupling requested but provider overlaps are not certified"
+            )
         if self.config.spawn_strategy == "coupling_optimized":
             try:
                 import cma  # noqa: F401
@@ -478,7 +516,7 @@ class SimulationRunner:
 
     def _request(
         self,
-        geometry: np.ndarray,
+        geometry: torch.Tensor,
         active_state: int,
         time: float,
         previous=None,
@@ -498,7 +536,7 @@ class SimulationRunner:
         return ElectronicStructureRequest(
             atoms=self.atoms,
             atomic_numbers=self.atomic_numbers,
-            geometry=np.asarray(geometry, dtype=float),
+            geometry=B.real(geometry, device=self.device),
             states=tuple(range(self.config.num_states)),
             properties=frozenset(properties),
             active_state=active_state,
@@ -513,7 +551,7 @@ class SimulationRunner:
 
     def _evaluate(
         self,
-        geometry: np.ndarray,
+        geometry: torch.Tensor,
         active_state: int,
         time: float,
         previous=None,
@@ -523,184 +561,294 @@ class SimulationRunner:
         nac_pairs: tuple[tuple[int, int], ...] | None = None,
     ) -> ElectronicStructureResult:
         request = self._request(
-            geometry, active_state, time, previous, gradients=gradients,
-            gradient_states=gradient_states, nac_pairs=nac_pairs,
+            geometry,
+            active_state,
+            time,
+            previous,
+            gradients=gradients,
+            gradient_states=gradient_states,
+            nac_pairs=nac_pairs,
         )
-        last_error: BaseException | None = None
-        for _attempt in range(self.config.electronic_retries + 1):
+        return self._evaluate_requests([request])[0]
+
+    def _dispatch(self, requests: list[ElectronicStructureRequest]) -> list[Any]:
+        """Run requests on the provider; failures are returned in place."""
+        if self.electronic_device != self.device:
+            requests = [request_on_device(r, self.electronic_device) for r in requests]
+        if self.electronic_pool is not None:
+            futures = [self.electronic_pool.submit(_worker_evaluate, r) for r in requests]
+            outputs: list[Any] = []
+            for future in futures:
+                try:
+                    outputs.append(future.result())
+                except ElectronicStructureError as exc:
+                    outputs.append(exc)
+            return outputs
+        batch = getattr(self.provider, "evaluate_batch", None)
+        if callable(batch):
+            return batch(requests, return_exceptions=True)
+        outputs = []
+        for request in requests:
             try:
-                call_started = walltime.perf_counter()
-                result = (
-                    self.provider.evaluate(request)
-                    if self.electronic_pool is None
-                    else self.electronic_pool.submit(_worker_evaluate, request).result()
-                ).validate(request)
-                with self.metrics_lock:
-                    timings = result.metadata.get("timings", {})
-                    self.runtime_metrics["electronic_calls"] += 1
-                    self.runtime_metrics["electronic_seconds"] += (
-                        walltime.perf_counter() - call_started
-                    )
-                    call_kind = (
-                        "tbf_electronic_calls"
-                        if ElectronicProperties.GRADIENTS in request.properties
-                        else "centroid_electronic_calls"
-                    )
-                    self.runtime_metrics[call_kind] += 1
-                    for timing_name in ("scf_seconds", "casscf_seconds"):
-                        self.runtime_metrics[timing_name] += float(
-                            timings.get(timing_name, 0.0)
-                        )
-                    for timing_name in ("gradient_seconds", "nac_seconds"):
-                        values = timings.get(timing_name, {})
-                        self.runtime_metrics[timing_name] += float(
-                            sum(values.values()) if isinstance(values, dict) else values
-                        )
-                    self.runtime_metrics["gradient_evaluations"] += float(
-                        np.count_nonzero(result.gradient_mask)
-                        if result.gradient_mask is not None else 0
-                    )
-                    self.runtime_metrics["nac_evaluations"] += float(
-                        len(result.metadata.get("evaluated_nac_pairs", ()))
-                    )
-                    self.runtime_metrics["nac_pairs_screened_by_gap"] += float(
-                        len(result.metadata.get("screened_nac_pairs", ()))
-                    )
-                adopt = getattr(self.provider, "adopt_wavefunction", None)
-                if callable(adopt):
-                    adopt(result.wavefunction)
-                warnings = result.metadata.get("continuity_warnings", ())
-                if warnings:
-                    with self.metrics_lock:
-                        for warning in warnings:
-                            warning_payload = copy.deepcopy(warning)
-                            warning_kind = warning_payload.pop("kind", "unknown")
-                            self.state.events.append({
-                                "kind": "electronic_continuity_warning",
-                                "continuity_kind": warning_kind,
-                                "time": float(time),
-                                "active_state": int(active_state),
-                                "request_kind": (
-                                    "tbf" if gradients else "centroid"
-                                ),
-                                **warning_payload,
-                            })
-                if result.state_overlaps is not None:
-                    if self._coupling_mode() == "npi":
-                        # A provider-certified NPI overlap is the physical
-                        # finite-step electronic transport.  Polar-aligning the
-                        # complete manifold here would turn a unitary overlap
-                        # into the identity and erase the time-derivative
-                        # coupling.  Root assignment and phase continuity are
-                        # therefore the provider's responsibility in NPI mode.
-                        result.metadata["gauge_transport"] = "provider_certified_npi"
-                    else:
-                        transform = self.gauge_tracker.align(result.state_overlaps)
-                        order = transform.permutation
-                        result.energies = result.energies[order]
-                        if result.gradients is not None:
-                            result.gradients = result.gradients[order]
-                            result.gradient_mask = result.gradient_mask[order]
-                        if result.nacs is not None:
-                            reordered = result.nacs[order][:, order]
-                            result.nacs = transform_nacs(reordered, transform.unitary)
-                            result.nac_mask = result.nac_mask[order][:, order]
-                        result.state_overlaps = transform.aligned_overlap
-                        result.metadata["gauge_permutation"] = order.tolist()
-                        result.metadata["gauge_unitary"] = transform.unitary
-                        result.validate(request)
-                return result
+                outputs.append(self.provider.evaluate(request))
             except ElectronicStructureError as exc:
-                last_error = exc
-                if not exc.retryable:
-                    raise
-        assert last_error is not None
-        raise last_error
+                outputs.append(exc)
+        return outputs
+
+    def _evaluate_requests(
+        self,
+        requests: list[ElectronicStructureRequest],
+        *,
+        tolerate=None,
+    ) -> list[ElectronicStructureResult | ElectronicStructureError]:
+        """Evaluate requests in one provider batch and post-process each result.
+
+        Results keep request order.  Retryable failures are re-dispatched (as a
+        smaller batch) up to ``electronic_retries`` times; the first non-retryable
+        failure, in request order, is raised after earlier results were processed,
+        matching sequential evaluation.  Failures accepted by ``tolerate`` are
+        returned in their slot instead (used by per-TBF step refinement).
+        """
+        results: list[ElectronicStructureResult | None] = [None] * len(requests)
+        pending = list(range(len(requests)))
+        attempt = 0
+        while pending:
+            started = walltime.perf_counter()
+            outputs = self._dispatch([requests[index] for index in pending])
+            share = (walltime.perf_counter() - started) / max(len(pending), 1)
+            retry: list[int] = []
+            for index, output in zip(pending, outputs):
+                if isinstance(output, ElectronicStructureError):
+                    if output.retryable and attempt < self.config.electronic_retries:
+                        retry.append(index)
+                        continue
+                    if tolerate is not None and tolerate(output):
+                        results[index] = output
+                        continue
+                    raise output
+                if isinstance(output, BaseException):
+                    raise output
+                results[index] = self._postprocess_result(requests[index], output, share)
+            pending = retry
+            attempt += 1
+        return results  # type: ignore[return-value]
+
+    def _postprocess_result(
+        self,
+        request: ElectronicStructureRequest,
+        result: ElectronicStructureResult,
+        seconds: float,
+    ) -> ElectronicStructureResult:
+        gradients = ElectronicProperties.GRADIENTS in request.properties
+        result = result.validate(request)
+        with self.metrics_lock:
+            timings = result.metadata.get("timings", {})
+            self.runtime_metrics["electronic_calls"] += 1
+            self.runtime_metrics["electronic_seconds"] += seconds
+            call_kind = "tbf_electronic_calls" if gradients else "centroid_electronic_calls"
+            self.runtime_metrics[call_kind] += 1
+            for timing_name in ("scf_seconds", "casscf_seconds"):
+                self.runtime_metrics[timing_name] += float(timings.get(timing_name, 0.0))
+            for timing_name in ("gradient_seconds", "nac_seconds"):
+                values = timings.get(timing_name, {})
+                self.runtime_metrics[timing_name] += float(
+                    sum(values.values()) if isinstance(values, dict) else values
+                )
+            self.runtime_metrics["gradient_evaluations"] += float(
+                int(torch.count_nonzero(result.gradient_mask))
+                if result.gradient_mask is not None
+                else 0
+            )
+            self.runtime_metrics["nac_evaluations"] += float(
+                len(result.metadata.get("evaluated_nac_pairs", ()))
+            )
+            self.runtime_metrics["nac_pairs_screened_by_gap"] += float(
+                len(result.metadata.get("screened_nac_pairs", ()))
+            )
+        adopt = getattr(self.provider, "adopt_wavefunction", None)
+        if callable(adopt):
+            adopt(result.wavefunction)
+        warnings = result.metadata.get("continuity_warnings", ())
+        if warnings:
+            with self.metrics_lock:
+                for warning in warnings:
+                    warning_payload = copy.deepcopy(warning)
+                    warning_kind = warning_payload.pop("kind", "unknown")
+                    self.state.events.append(
+                        {
+                            "kind": "electronic_continuity_warning",
+                            "continuity_kind": warning_kind,
+                            "time": float(request.time),
+                            "active_state": int(request.active_state),
+                            "request_kind": ("tbf" if gradients else "centroid"),
+                            **warning_payload,
+                        }
+                    )
+        if result.state_overlaps is not None:
+            if self._coupling_mode() == "npi":
+                # A provider-certified NPI overlap is the physical
+                # finite-step electronic transport.  Polar-aligning the
+                # complete manifold here would turn a unitary overlap
+                # into the identity and erase the time-derivative
+                # coupling.  Root assignment and phase continuity are
+                # therefore the provider's responsibility in NPI mode.
+                result.metadata["gauge_transport"] = "provider_certified_npi"
+            else:
+                transform = self.gauge_tracker.align(result.state_overlaps)
+                order = transform.permutation
+                result.energies = result.energies[order]
+                if result.gradients is not None:
+                    result.gradients = result.gradients[order]
+                    result.gradient_mask = result.gradient_mask[order]
+                if result.nacs is not None:
+                    reordered = result.nacs[order][:, order]
+                    result.nacs = transform_nacs(reordered, transform.unitary)
+                    result.nac_mask = result.nac_mask[order][:, order]
+                result.state_overlaps = transform.aligned_overlap
+                result.metadata["gauge_permutation"] = order.tolist()
+                result.metadata["gauge_unitary"] = transform.unitary
+                result.validate(request)
+        return result
+
+    def _trajectory_request(
+        self,
+        trajectory: TrajectoryBasisFunction,
+        geometry: torch.Tensor | None = None,
+        time: float | None = None,
+    ) -> ElectronicStructureRequest:
+        return self._request(
+            trajectory.positions if geometry is None else geometry,
+            trajectory.state,
+            trajectory.time if time is None else time,
+            trajectory.previous_wavefunction,
+            gradient_states=(trajectory.state,),
+            nac_pairs=self._trajectory_nac_pairs(trajectory.state),
+        )
+
+    def _evaluate_trajectories(self, indices: list[int]) -> None:
+        """Evaluate several TBFs at their current positions in one batch."""
+        if not indices:
+            return
+        trajectories = [self.state.trajectories[index] for index in indices]
+        results = self._evaluate_requests([self._trajectory_request(t) for t in trajectories])
+        for trajectory, result in zip(trajectories, results):
+            trajectory.electronic = result
+            trajectory.previous_wavefunction = result.wavefunction
 
     def _evaluate_trajectory(self, index: int) -> None:
-        trajectory = self.state.trajectories[index]
-        result = self._evaluate(
-            trajectory.positions, trajectory.state, trajectory.time, trajectory.previous_wavefunction,
-            gradient_states=(trajectory.state,),
-            nac_pairs=tuple(
-                (min(trajectory.state, target), max(trajectory.state, target))
-                for target in range(self.config.num_states) if target != trajectory.state
-            ),
+        self._evaluate_trajectories([index])
+
+    def _evaluate_missing_trajectories(self) -> None:
+        self._evaluate_trajectories(
+            [
+                index
+                for index, trajectory in enumerate(self.state.trajectories)
+                if trajectory.electronic is None
+            ]
         )
-        trajectory.electronic = result
-        trajectory.previous_wavefunction = result.wavefunction
 
     def _trajectory_nac_pairs(self, state: int) -> tuple[tuple[int, int], ...]:
         return tuple(
             (min(state, target), max(state, target))
-            for target in range(self.config.num_states) if target != state
+            for target in range(self.config.num_states)
+            if target != state
         )
 
     @staticmethod
-    def _centroid_pair_key(
-        left: TrajectoryBasisFunction, right: TrajectoryBasisFunction
-    ) -> str:
+    def _centroid_pair_key(left: TrajectoryBasisFunction, right: TrajectoryBasisFunction) -> str:
         return f"{left.identifier}:{right.identifier}"
 
     def _centroid_key(
         self,
         left: TrajectoryBasisFunction,
         right: TrajectoryBasisFunction,
-        geometry: np.ndarray,
+        geometry: torch.Tensor,
     ) -> bytes:
         pair = self._centroid_pair_key(left, right).encode()
-        return pair + b"\0" + np.round(geometry, 12).tobytes()
+        return pair + b"\0" + np.round(B.to_numpy(geometry), 12).tobytes()
 
     def _evaluate_centroid(
         self,
         left: TrajectoryBasisFunction,
         right: TrajectoryBasisFunction,
-        geometry: np.ndarray,
+        geometry: torch.Tensor,
     ) -> ElectronicStructureResult:
-        key = self._centroid_key(left, right, geometry)
-        if key not in self.centroid_cache:
-            pair = self._centroid_pair_key(left, right)
-            result = self._evaluate(
-                geometry,
-                right.state,
-                self.state.quantum_time,
-                self.centroid_previous.get(pair),
-                gradients=False,
-                nac_pairs=(
-                    () if left.state == right.state else
-                    ((min(left.state, right.state), max(left.state, right.state)),)
-                ),
-            )
-            self.centroid_cache[key] = result
-            if result.wavefunction is not None:
-                self.centroid_previous[pair] = result.wavefunction
-            if (
-                left.state != right.state
-                and result.nacs is not None
-                and result.nac_mask is not None
-                and result.nac_mask[left.state, right.state]
-            ):
-                state_i, state_j = left.state, right.state
-                current_nac = result.nac_between(state_i, state_j).copy()
-                previous_nac = self.centroid_nac_previous.get(pair)
-                phase = 1.0 + 0.0j
-                if previous_nac is not None:
-                    overlap = np.vdot(previous_nac.reshape(-1), current_nac.reshape(-1))
-                    if abs(overlap) > 1.0e-14:
-                        phase = np.exp(-1j * np.angle(overlap))
-                        current_nac *= phase
-                        result.nacs[state_i, state_j] = current_nac
-                        result.nacs[state_j, state_i] = -current_nac.conj()
-                self.centroid_nac_previous[pair] = current_nac
-                result.metadata["centroid_nac_parallel_transport_phase"] = phase
-        else:
+        return self._evaluate_centroids([(left, right, geometry)])[0]
+
+    def _evaluate_centroids(
+        self,
+        pairs: list[tuple[TrajectoryBasisFunction, TrajectoryBasisFunction, torch.Tensor]],
+    ) -> list[ElectronicStructureResult]:
+        """Evaluate all uncached pair centroids in one batch, then serve from the cache."""
+        keys = [self._centroid_key(left, right, geometry) for left, right, geometry in pairs]
+        missing: dict[bytes, int] = {}
+        for position, key in enumerate(keys):
+            if key not in self.centroid_cache and key not in missing:
+                missing[key] = position
+        hits = len(keys) - len(missing)
+        if hits:
             with self.metrics_lock:
-                self.runtime_metrics["centroid_cache_hits"] += 1
-        return self.centroid_cache[key]
+                self.runtime_metrics["centroid_cache_hits"] += hits
+        requests = []
+        for position in missing.values():
+            left, right, geometry = pairs[position]
+            requests.append(
+                self._request(
+                    geometry,
+                    right.state,
+                    self.state.quantum_time,
+                    self.centroid_previous.get(self._centroid_pair_key(left, right)),
+                    gradients=False,
+                    nac_pairs=(
+                        ()
+                        if left.state == right.state
+                        else ((min(left.state, right.state), max(left.state, right.state)),)
+                    ),
+                )
+            )
+        if requests:
+            results = self._evaluate_requests(requests)
+            for (key, position), result in zip(missing.items(), results):
+                left, right, _geometry = pairs[position]
+                self._finish_centroid(left, right, key, result)
+        return [self.centroid_cache[key] for key in keys]
+
+    def _finish_centroid(
+        self,
+        left: TrajectoryBasisFunction,
+        right: TrajectoryBasisFunction,
+        key: bytes,
+        result: ElectronicStructureResult,
+    ) -> None:
+        pair = self._centroid_pair_key(left, right)
+        self.centroid_cache[key] = result
+        if result.wavefunction is not None:
+            self.centroid_previous[pair] = result.wavefunction
+        if (
+            left.state != right.state
+            and result.nacs is not None
+            and result.nac_mask is not None
+            and bool(result.nac_mask[left.state, right.state])
+        ):
+            state_i, state_j = left.state, right.state
+            current_nac = result.nac_between(state_i, state_j).clone()
+            previous_nac = self.centroid_nac_previous.get(pair)
+            phase = 1.0 + 0.0j
+            if previous_nac is not None:
+                overlap = B.vdot(previous_nac.to(current_nac.device), current_nac)
+                if float(overlap.abs()) > 1.0e-14:
+                    phase = complex(B.angle_phase(overlap))
+                    current_nac = current_nac * phase
+                    result.nacs[state_i, state_j] = current_nac
+                    result.nacs[state_j, state_i] = -current_nac.conj()
+            self.centroid_nac_previous[pair] = current_nac
+            result.metadata["centroid_nac_parallel_transport_phase"] = phase
 
     def _build_matrices(self, dt: float | None = None) -> MatrixSet:
         dt = self.config.time_step if dt is None else float(dt)
-        velocities = [trajectory.momenta / trajectory.masses for trajectory in self.state.trajectories]
+        velocities = [
+            trajectory.momenta / trajectory.masses for trajectory in self.state.trajectories
+        ]
         forces = [
             -trajectory.electronic.gradient_at_state(trajectory.state)
             for trajectory in self.state.trajectories
@@ -708,40 +856,43 @@ class SimulationRunner:
         assembler = (
             BerryExactHamiltonian(self.provider)
             if self.provider.__class__.__name__ == "BerryModel2DParallelTransport"
-            else SaddlePointHamiltonian(
-                self._coupling_mode(), self.config.pair_overlap_threshold
-            )
+            else SaddlePointHamiltonian(self._coupling_mode(), self.config.pair_overlap_threshold)
         )
-        total_pairs = len(self.state.trajectories) * (len(self.state.trajectories) - 1) // 2
-        active_pairs = 0
-        if self.electronic_pool is not None:
-            pairs: list[tuple[TrajectoryBasisFunction, TrajectoryBasisFunction, np.ndarray]] = []
-            for index, left in enumerate(self.state.trajectories):
-                for right in self.state.trajectories[index + 1:]:
-                    if abs(gaussian_overlap(left, right, electronic=False)) < self.config.pair_overlap_threshold:
-                        continue
-                    active_pairs += 1
-                    centroid = (
-                        left.widths * left.positions + right.widths * right.positions
-                    ) / (left.widths + right.widths)
-                    if self._centroid_key(left, right, centroid) not in self.centroid_cache:
-                        pairs.append((left, right, centroid))
-            with ThreadPoolExecutor(max_workers=self.electronic_workers) as threads:
-                futures = [
-                    threads.submit(self._evaluate_centroid, left, right, centroid)
-                    for left, right, centroid in pairs
+        trajectories = self.state.trajectories
+        total_pairs = len(trajectories) * (len(trajectories) - 1) // 2
+        pairs, _nuclear = SaddlePointHamiltonian.active_pairs(
+            trajectories, self.config.pair_overlap_threshold
+        )
+        active_pairs = sum(1 for i, j in pairs if i != j)
+        evaluator = self._evaluate_centroid
+        if isinstance(assembler, SaddlePointHamiltonian):
+            # One batched electronic call for every unscreened centroid; the
+            # assembler then reads the cache (identical keys: same centroid formula).
+            self._evaluate_centroids(
+                [
+                    (
+                        trajectories[i],
+                        trajectories[j],
+                        pair_centroid(trajectories[i], trajectories[j]),
+                    )
+                    for i, j in pairs
+                    if i != j or trajectories[j].electronic is None
                 ]
-                for future in futures:
-                    future.result()
-        else:
-            active_pairs = sum(
-                abs(gaussian_overlap(left, right, electronic=False))
-                >= self.config.pair_overlap_threshold
-                for index, left in enumerate(self.state.trajectories)
-                for right in self.state.trajectories[index + 1:]
             )
+
+            def evaluator(left, right, geometry):
+                cached = self.centroid_cache.get(self._centroid_key(left, right, geometry))
+                return (
+                    cached if cached is not None else self._evaluate_centroid(left, right, geometry)
+                )
+
         matrices = assembler.build(
-            self.state.trajectories, self._evaluate_centroid, velocities, forces, dt
+            trajectories,
+            evaluator,
+            velocities,
+            forces,
+            dt,
+            self._lagrangian_phase_rates(trajectories),
         )
         self.state.matrices = matrices
         self.last_matrix_diagnostics = {
@@ -760,18 +911,13 @@ class SimulationRunner:
             for target in range(self.config.num_states):
                 if target == trajectory.state:
                     continue
-                gap = abs(
-                    electronic.energies[target]
-                    - electronic.energies[trajectory.state]
-                )
+                gap = abs(electronic.energies[target] - electronic.energies[trajectory.state])
                 if gap > min(self.config.max_energy_gap, self.config.nac_gap_threshold):
                     continue
                 if self._coupling_mode() == "npi":
                     if electronic.state_overlaps is None:
                         continue
-                    coupling = abs(
-                        self._npi_tdc(electronic)[trajectory.state, target]
-                    )
+                    coupling = abs(self._npi_tdc(electronic)[trajectory.state, target])
                 else:
                     if (
                         electronic.nacs is None
@@ -789,7 +935,7 @@ class SimulationRunner:
                     return True
         return False
 
-    def _npi_tdc(self, electronic: ElectronicStructureResult) -> np.ndarray:
+    def _npi_tdc(self, electronic: ElectronicStructureResult) -> torch.Tensor:
         if electronic.state_overlaps is None:
             raise RuntimeError("NPI coupling requested without a state-overlap matrix")
         interval = float(
@@ -838,7 +984,7 @@ class SimulationRunner:
         """Return deterministic overlap cutoffs, starting with the configured value."""
         configured = float(self.config.regularization_threshold)
         canonical = (1.0e-4, 1.0e-5, 1.0e-6, 1.0e-8)
-        if np.isclose(configured, canonical[0], rtol=0.0, atol=1.0e-16):
+        if abs(configured - canonical[0]) <= 1.0e-16:
             return canonical
         return (configured,)
 
@@ -853,13 +999,15 @@ class SimulationRunner:
             return False
         self._restore_spawn_snapshot(snapshot)
         self.forced_nuclear_time_steps[self._time_key(self.state.quantum_time)] = refined
-        self.state.events.append({
-            "kind": "nuclear_step_refinement",
-            "time": self.state.quantum_time,
-            "from_dt": current_dt,
-            "to_dt": refined,
-            "reason": reason,
-        })
+        self.state.events.append(
+            {
+                "kind": "nuclear_step_refinement",
+                "time": self.state.quantum_time,
+                "from_dt": current_dt,
+                "to_dt": refined,
+                "reason": reason,
+            }
+        )
         self.active_step_snapshot = None
         self._checkpoint()
         return True
@@ -870,9 +1018,7 @@ class SimulationRunner:
     ) -> tuple[float, float, float]:
         if trajectory.electronic is None:
             raise RuntimeError(f"trajectory {trajectory.label} has no electronic energy")
-        kinetic = float(
-            np.sum(trajectory.momenta**2 / (2.0 * trajectory.masses))
-        )
+        kinetic = float(torch.sum(trajectory.momenta**2 / (2.0 * trajectory.masses)))
         potential = float(trajectory.electronic.energies[trajectory.state])
         return kinetic, potential, kinetic + potential
 
@@ -888,12 +1034,8 @@ class SimulationRunner:
         )
         for trajectory in self.state.trajectories:
             kinetic, potential, energy = self._trajectory_energy_components(trajectory)
-            reference = self.classical_energy_references.setdefault(
-                trajectory.identifier, energy
-            )
-            comparison_limit = (
-                tolerance + self.config.classical_energy_numerical_margin
-            )
+            reference = self.classical_energy_references.setdefault(trajectory.identifier, energy)
+            comparison_limit = tolerance + self.config.classical_energy_numerical_margin
             if abs(energy - reference) > comparison_limit:
                 if self.config.classical_energy_policy == "error":
                     raise RuntimeError(
@@ -904,22 +1046,22 @@ class SimulationRunner:
                         f"tolerance={tolerance}, "
                         f"numerical_margin={self.config.classical_energy_numerical_margin}"
                     )
-                if not self.classical_energy_gate_active.get(
-                    trajectory.identifier, False
-                ):
-                    self.state.events.append({
-                        "kind": "classical_energy_threshold",
-                        "time": self.state.quantum_time,
-                        "trajectory": trajectory.label,
-                        "trajectory_id": trajectory.identifier,
-                        "reference": reference,
-                        "kinetic": kinetic,
-                        "potential": potential,
-                        "current": energy,
-                        "drift": energy - reference,
-                        "tolerance": tolerance,
-                        "policy": self.config.classical_energy_policy,
-                    })
+                if not self.classical_energy_gate_active.get(trajectory.identifier, False):
+                    self.state.events.append(
+                        {
+                            "kind": "classical_energy_threshold",
+                            "time": self.state.quantum_time,
+                            "trajectory": trajectory.label,
+                            "trajectory_id": trajectory.identifier,
+                            "reference": reference,
+                            "kinetic": kinetic,
+                            "potential": potential,
+                            "current": energy,
+                            "drift": energy - reference,
+                            "tolerance": tolerance,
+                            "policy": self.config.classical_energy_policy,
+                        }
+                    )
                 self.classical_energy_gate_active[trajectory.identifier] = True
             else:
                 self.classical_energy_gate_active[trajectory.identifier] = False
@@ -927,16 +1069,19 @@ class SimulationRunner:
     def _check_quantum_energy(self) -> float:
         if self.state.matrices is None:
             raise RuntimeError("quantum energy requires assembled matrices")
-        denominator = np.vdot(
+        denominator = B.vdot(
             self.state.amplitudes,
             self.state.matrices.overlap @ self.state.amplitudes,
         )
-        energy = float(np.real(
-            np.vdot(
-                self.state.amplitudes,
-                self.state.matrices.hamiltonian @ self.state.amplitudes,
-            ) / denominator
-        ))
+        energy = float(
+            (
+                B.vdot(
+                    self.state.amplitudes,
+                    self.state.matrices.hamiltonian @ self.state.amplitudes,
+                )
+                / denominator
+            ).real
+        )
         if self.quantum_energy_reference is None:
             self.quantum_energy_reference = energy
         else:
@@ -949,50 +1094,359 @@ class SimulationRunner:
                     f"drift={drift}"
                 )
             if exceeded and not self.quantum_energy_gate_active:
-                self.state.events.append({
-                    "kind": "quantum_energy_threshold",
-                    "time": self.state.quantum_time,
-                    "reference": self.quantum_energy_reference,
-                    "current": energy,
-                    "drift": drift,
-                    "tolerance": self.config.energy_tolerance,
-                    "policy": self.config.quantum_energy_policy,
-                })
+                self.state.events.append(
+                    {
+                        "kind": "quantum_energy_threshold",
+                        "time": self.state.quantum_time,
+                        "reference": self.quantum_energy_reference,
+                        "current": energy,
+                        "drift": drift,
+                        "tolerance": self.config.energy_tolerance,
+                        "policy": self.config.quantum_energy_policy,
+                    }
+                )
             self.quantum_energy_gate_active = exceeded
         return energy
 
+    def _lagrangian_phase_rates(
+        self, trajectories: list[TrajectoryBasisFunction]
+    ) -> list[float] | None:
+        if self.config.tbf_phase != "lagrangian":
+            return None
+        return [
+            trajectory.lagrangian_phase_rate(trajectory.electronic.energies[trajectory.state])
+            for trajectory in trajectories
+        ]
+
+    def _advance_phase(
+        self, trajectory: TrajectoryBasisFunction, start_rate: float | None, dt: float
+    ) -> None:
+        """Trapezoidal phase update over a completed Verlet step (endpoint data set)."""
+        if start_rate is None:
+            return
+        end_rate = trajectory.lagrangian_phase_rate(
+            trajectory.electronic.energies[trajectory.state]
+        )
+        trajectory.phase += 0.5 * dt * (start_rate + end_rate)
+
+    def _tbf_phases(self) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """(phases, phase rates) of all TBFs, or None for frozen phases."""
+        rates = self._lagrangian_phase_rates(self.state.trajectories)
+        if rates is None:
+            return None
+        phases = [trajectory.phase for trajectory in self.state.trajectories]
+        return (
+            torch.tensor(phases, dtype=B.REAL, device=self.device),
+            torch.tensor(rates, dtype=B.REAL, device=self.device),
+        )
+
+    def _cayley_energy_reference(self) -> str:
+        return "effective" if self.config.tbf_phase == "lagrangian" else "hamiltonian"
+
+    def _uses_boris(self) -> bool:
+        return all(
+            hasattr(self.provider, name) for name in ("connection", "curvature", "scalar_gradient")
+        )
+
     def _propagate_trajectory(self, index: int, dt: float | None = None) -> None:
-        trajectory = self.state.trajectories[index]
+        self._propagate_trajectories([index], dt)
+
+    def _propagate_trajectories(self, indices: list[int], dt: float | None = None) -> None:
+        """Velocity-Verlet step of several TBFs with one batched endpoint evaluation.
+
+        Every TBF drifts with its start-point gradient, all endpoints are evaluated
+        together, then every TBF takes its closing half-kick.  Per TBF this is
+        exactly :func:`velocity_verlet`; an endpoint failure aborts the whole
+        batch before any TBF is modified.
+        """
         dt = self.config.time_step if dt is None else float(dt)
-        endpoint: ElectronicStructureResult | None = None
-        if all(hasattr(self.provider, name) for name in ("connection", "curvature", "scalar_gradient")):
-            trajectory.positions, trajectory.momenta = berry_boris_step(
-                trajectory.positions, trajectory.momenta, trajectory.masses, trajectory.state, dt,
-                self.provider.connection, self.provider.curvature, self.provider.scalar_gradient,
-            )
-        else:
-            gradient0 = trajectory.electronic.gradients[trajectory.state]
-
-            def gradient_at(positions: np.ndarray) -> np.ndarray:
-                nonlocal endpoint
-                endpoint = self._evaluate(
-                    positions,
+        trajectories = [self.state.trajectories[index] for index in indices]
+        if self.config.nuclear_substepping == "tbf" and dt > 0 and not self._uses_boris():
+            self._propagate_with_tbf_substeps(trajectories, dt)
+            return
+        if self._uses_boris():
+            for trajectory in trajectories:
+                trajectory.positions, trajectory.momenta = berry_boris_step(
+                    trajectory.positions,
+                    trajectory.momenta,
+                    trajectory.masses,
                     trajectory.state,
-                    trajectory.time + dt,
-                    trajectory.previous_wavefunction,
-                    gradient_states=(trajectory.state,),
-                    nac_pairs=self._trajectory_nac_pairs(trajectory.state),
+                    dt,
+                    self.provider.connection,
+                    self.provider.curvature,
+                    self.provider.scalar_gradient,
                 )
-                return endpoint.gradient_at_state(trajectory.state)
-
-            trajectory.positions, trajectory.momenta, _ = velocity_verlet(
-                trajectory.positions, trajectory.momenta, trajectory.masses, dt, gradient0, gradient_at
+                trajectory.time += dt
+                trajectory.electronic = None
+            self.state.matrices = None
+            return
+        drifted = [
+            verlet_drift(
+                trajectory.positions,
+                trajectory.momenta,
+                trajectory.masses,
+                dt,
+                trajectory.electronic.gradients[trajectory.state],
             )
-        trajectory.time += dt
-        trajectory.electronic = endpoint
-        if endpoint is not None:
-            trajectory.previous_wavefunction = endpoint.wavefunction
+            for trajectory in trajectories
+        ]
+        start_rates = self._lagrangian_phase_rates(trajectories) or [None] * len(trajectories)
+        results = self._evaluate_requests(
+            [
+                self._trajectory_request(trajectory, positions, trajectory.time + dt)
+                for trajectory, (positions, _half) in zip(trajectories, drifted)
+            ]
+        )
+        for trajectory, (positions, half), result, rate in zip(
+            trajectories, drifted, results, start_rates
+        ):
+            trajectory.positions = positions
+            trajectory.momenta = verlet_kick(half, dt, result.gradient_at_state(trajectory.state))
+            trajectory.time += dt
+            trajectory.electronic = result
+            trajectory.previous_wavefunction = result.wavefunction
+            self._advance_phase(trajectory, rate, dt)
         self.state.matrices = None
+
+    def _classical_energy_violation(
+        self,
+        trajectory: TrajectoryBasisFunction,
+        momenta: torch.Tensor,
+        result: ElectronicStructureResult,
+    ) -> str | None:
+        """Reason a trial substep breaks the classical-energy gate, if it does.
+
+        Mirrors :meth:`_check_classical_energies`, which still records the
+        authoritative events at the outer step; this only decides refinement.
+        """
+        if not (
+            self.config.adaptive_classical_timestep
+            and self.config.classical_energy_policy == "error"
+        ):
+            return None
+        reference = self.classical_energy_references.get(trajectory.identifier)
+        if reference is None:
+            return None
+        tolerance = (
+            self.config.energy_tolerance
+            if self.config.classical_energy_tolerance is None
+            else self.config.classical_energy_tolerance
+        )
+        kinetic = float(torch.sum(momenta**2 / (2.0 * trajectory.masses)))
+        energy = kinetic + float(result.energies[trajectory.state])
+        if abs(energy - reference) > tolerance + self.config.classical_energy_numerical_margin:
+            return (
+                "classical energy violation: "
+                f"trajectory={trajectory.label}, reference={reference}, current={energy}, "
+                f"drift={energy - reference}, tolerance={tolerance}"
+            )
+        return None
+
+    def _propagate_with_tbf_substeps(
+        self, trajectories: list[TrajectoryBasisFunction], dt: float
+    ) -> None:
+        """Advance every TBF by ``dt`` with its own adaptive velocity-Verlet substeps.
+
+        All TBFs that still have to reach the outer endpoint are evaluated in one
+        batch per pass.  A TBF whose trial substep fails a refinable electronic
+        continuity check or the classical-energy gate halves only its own substep
+        (down to ``minimum_nuclear_time_step``) and retries from its last accepted
+        state; the others continue.  Outer-step synchronization (centroids and the
+        quantum step) is unchanged, so the endpoints agree with global refinement
+        up to the integration error of the refined members.
+        """
+        targets = [trajectory.time + dt for trajectory in trajectories]
+        steps = [dt] * len(trajectories)
+        active = list(range(len(trajectories)))
+        tolerate = self._is_refinable_electronic_failure
+        while active:
+            sizes, drifted, requests = [], [], []
+            for slot in active:
+                trajectory = trajectories[slot]
+                remaining = targets[slot] - trajectory.time
+                size = remaining if steps[slot] >= remaining - 1.0e-12 else steps[slot]
+                positions, half = verlet_drift(
+                    trajectory.positions,
+                    trajectory.momenta,
+                    trajectory.masses,
+                    size,
+                    trajectory.electronic.gradients[trajectory.state],
+                )
+                sizes.append(size)
+                drifted.append((positions, half))
+                requests.append(
+                    self._trajectory_request(trajectory, positions, trajectory.time + size)
+                )
+            outputs = self._evaluate_requests(requests, tolerate=tolerate)
+            still_active = []
+            for slot, size, (positions, half), output in zip(active, sizes, drifted, outputs):
+                trajectory = trajectories[slot]
+                reason = None
+                momenta = None
+                if isinstance(output, ElectronicStructureError):
+                    reason = str(output)
+                else:
+                    momenta = verlet_kick(half, size, output.gradient_at_state(trajectory.state))
+                    reason = self._classical_energy_violation(trajectory, momenta, output)
+                if reason is not None:
+                    refined = self._refined_nuclear_time_step(size)
+                    if refined is None:
+                        error = (
+                            output
+                            if isinstance(output, ElectronicStructureError)
+                            else RuntimeError(reason)
+                        )
+                        error.refinement_exhausted = True
+                        raise error
+                    self.state.events.append(
+                        {
+                            "kind": "tbf_step_refinement",
+                            "time": trajectory.time,
+                            "trajectory": trajectory.label,
+                            "trajectory_id": trajectory.identifier,
+                            "from_dt": size,
+                            "to_dt": refined,
+                            "reason": reason,
+                        }
+                    )
+                    steps[slot] = refined
+                    still_active.append(slot)
+                    continue
+                start_rate = (
+                    trajectory.lagrangian_phase_rate(
+                        trajectory.electronic.energies[trajectory.state]
+                    )
+                    if self.config.tbf_phase == "lagrangian"
+                    else None
+                )
+                trajectory.positions = positions
+                trajectory.momenta = momenta
+                trajectory.time = (
+                    targets[slot]
+                    if abs(targets[slot] - (trajectory.time + size)) < 1.0e-12
+                    else trajectory.time + size
+                )
+                trajectory.electronic = output
+                trajectory.previous_wavefunction = output.wavefunction
+                self._advance_phase(trajectory, start_rate, size)
+                if trajectory.time < targets[slot] - 1.0e-12:
+                    still_active.append(slot)
+            active = still_active
+        self.state.matrices = None
+
+    def _propagate_amplitudes(
+        self,
+        start_matrices: MatrixSet,
+        end_matrices: MatrixSet,
+        dt: float,
+        phases: GaussianPhases | None,
+    ) -> None:
+        """Propagate the TBF amplitudes over one outer step and check norm and energy.
+
+        Uses the adaptive Cayley integrator (with the regularization ladder) or the
+        frozen-generator exponential (``rk45``); the accepted coefficients are kept
+        raw, and norm, population, and quantum-energy gates are applied afterwards.
+        """
+        before = metric_norm(self.state.amplitudes, start_matrices.overlap)
+        if self.quantum_norm_reference is None:
+            self.quantum_norm_reference = before
+        if self.config.quantum_integrator == "cayley":
+            rejected_thresholds = []
+            failure: QuantumPropagationError | None = None
+            for regularization in self._regularization_ladder():
+                try:
+                    result = adaptive_cayley_step(
+                        self.state.amplitudes,
+                        start_matrices,
+                        end_matrices,
+                        dt,
+                        threshold=regularization,
+                        convergence_tolerance=self.config.norm_tolerance,
+                        norm_tolerance=min(self.config.norm_tolerance, 1.0e-10),
+                        min_time_step=self.config.min_time_step,
+                        energy_reference=self._cayley_energy_reference(),
+                        phases=phases,
+                    )
+                    break
+                except QuantumPropagationError as exc:
+                    failure = exc
+                    rejected_thresholds.append(regularization)
+            else:
+                assert failure is not None
+                result = failure.result
+                self.last_quantum_diagnostics = {
+                    "quantum_substeps": result.substeps,
+                    "raw_norm_before": result.norm_before,
+                    "raw_norm_after": result.norm_after_raw,
+                    "quantum_convergence_error": result.convergence_error,
+                    "metric_compatibility_residual": result.metric_residual,
+                    "retained_overlap_eigenvalues": result.retained_overlap_eigenvalues,
+                    "quantum_converged": 0,
+                    "regularization_threshold": rejected_thresholds[-1],
+                    "rejected_regularization_thresholds": rejected_thresholds,
+                }
+                raise failure
+            self.state.amplitudes = result.amplitudes
+            self.last_quantum_diagnostics = {
+                "quantum_substeps": result.substeps,
+                "raw_norm_before": result.norm_before,
+                "raw_norm_after": result.norm_after_raw,
+                "quantum_convergence_error": result.convergence_error,
+                "metric_compatibility_residual": result.metric_residual,
+                "retained_overlap_eigenvalues": result.retained_overlap_eigenvalues,
+                "quantum_converged": 1,
+                "regularization_threshold": regularization,
+                "rejected_regularization_thresholds": rejected_thresholds,
+            }
+        else:
+            propagated = rk45_step(
+                self.state.amplitudes,
+                start_matrices,
+                dt,
+                self.config.regularization_threshold,
+                end_matrices,
+                energy_reference=self._cayley_energy_reference(),
+                phases=phases,
+            )
+            after = metric_norm(propagated, end_matrices.overlap)
+            if abs(after - before) > min(self.config.norm_tolerance, 1.0e-10):
+                raise RuntimeError(f"quantum norm violation: before={before}, after={after}")
+            # Preserve the accepted raw solution.  The norm gate above
+            # detects drift; rescaling here would conceal it.
+            self.state.amplitudes = propagated
+            self.last_quantum_diagnostics = {
+                "quantum_substeps": 1,
+                "raw_norm_before": before,
+                "raw_norm_after": after,
+                "quantum_convergence_error": 0.0,
+                "metric_compatibility_residual": np.nan,
+                "quantum_converged": 1,
+            }
+        self.state.matrices = end_matrices
+        population_sum = float(torch.sum(self.state.populations(num_states=self.config.num_states)))
+        endpoint_norm = metric_norm(self.state.amplitudes, end_matrices.overlap)
+        # The adaptive step still targets a 1e-10 local metric defect.
+        # Accumulated roundoff is monitored separately so a harmless
+        # long-time O(1e-10) drift does not terminate production.
+        absolute_norm_tolerance = self.config.cumulative_norm_tolerance
+        if abs(endpoint_norm - self.quantum_norm_reference) > absolute_norm_tolerance:
+            raise RuntimeError(
+                "cumulative quantum norm violation: "
+                f"reference={self.quantum_norm_reference}, "
+                f"current={endpoint_norm}, tolerance={absolute_norm_tolerance}"
+            )
+        if abs(population_sum - endpoint_norm) > 1.0e-10:
+            raise RuntimeError(
+                "state population sum is inconsistent with metric norm: "
+                f"populations={population_sum}, norm={endpoint_norm}"
+            )
+        quantum_energy = self._check_quantum_energy()
+        self.last_quantum_diagnostics["quantum_energy_checked"] = quantum_energy
+        self.last_quantum_diagnostics["quantum_energy_reference"] = self.quantum_energy_reference
+        self.last_quantum_diagnostics["quantum_energy_drift"] = (
+            quantum_energy - self.quantum_energy_reference
+        )
+        self.last_quantum_diagnostics["state_population_sum"] = population_sum
 
     def _current_snapshot(self, key: tuple[str, int]) -> SpawnReplaySnapshot:
         return SpawnReplaySnapshot(
@@ -1005,20 +1459,15 @@ class SimulationRunner:
                 name: wavefunction.identifier
                 for name, wavefunction in self.centroid_previous.items()
             },
-            classical_energy_references=copy.deepcopy(
-                self.classical_energy_references
-            ),
-            classical_energy_gate_active=copy.deepcopy(
-                self.classical_energy_gate_active
-            ),
+            classical_energy_references=copy.deepcopy(self.classical_energy_references),
+            classical_energy_gate_active=copy.deepcopy(self.classical_energy_gate_active),
             quantum_energy_reference=self.quantum_energy_reference,
             quantum_norm_reference=self.quantum_norm_reference,
             forced_nuclear_time_steps=copy.deepcopy(self.forced_nuclear_time_steps),
             replay_suppressed=copy.deepcopy(self.replay_suppressed),
             quantum_energy_gate_active=self.quantum_energy_gate_active,
             centroid_nacs={
-                key: value.copy()
-                for key, value in self.centroid_nac_previous.items()
+                key: B.cplx(value).clone() for key, value in self.centroid_nac_previous.items()
             },
         )
 
@@ -1041,26 +1490,23 @@ class SimulationRunner:
             for key, identifier in snapshot.centroid_wavefunctions.items()
         }
         self.centroid_cache.clear()
-        self.classical_energy_references = copy.deepcopy(
-            snapshot.classical_energy_references
-        )
-        self.classical_energy_gate_active = copy.deepcopy(
-            snapshot.classical_energy_gate_active
-        )
+        self.classical_energy_references = copy.deepcopy(snapshot.classical_energy_references)
+        self.classical_energy_gate_active = copy.deepcopy(snapshot.classical_energy_gate_active)
         self.quantum_energy_reference = snapshot.quantum_energy_reference
         self.quantum_norm_reference = snapshot.quantum_norm_reference
-        self.forced_nuclear_time_steps = copy.deepcopy(
-            snapshot.forced_nuclear_time_steps
-        )
+        self.forced_nuclear_time_steps = copy.deepcopy(snapshot.forced_nuclear_time_steps)
         self.replay_suppressed = copy.deepcopy(snapshot.replay_suppressed)
         self.quantum_energy_gate_active = snapshot.quantum_energy_gate_active
         self.centroid_nac_previous = {
-            key: value.copy() for key, value in snapshot.centroid_nacs.items()
+            key: B.cplx(value).clone() for key, value in snapshot.centroid_nacs.items()
         }
         self.previous_step_start_snapshot = None
 
     def _observe_spawning(self) -> list[SpawnCandidate]:
-        if self.config.num_states < 2 or len(self.state.trajectories) >= self.config.max_trajectories:
+        if (
+            self.config.num_states < 2
+            or len(self.state.trajectories) >= self.config.max_trajectories
+        ):
             return []
         contributions = trajectory_populations(self.state)
         emitted: list[SpawnCandidate] = []
@@ -1077,10 +1523,7 @@ class SimulationRunner:
                 # doing so produced multiple deferred candidates but only one
                 # rollback state, and the second candidate then failed with a
                 # missing spawn snapshot.
-                if any(
-                    SpawnMonitor.key(candidate) == key
-                    for candidate in self.deferred_spawns
-                ):
+                if any(SpawnMonitor.key(candidate) == key for candidate in self.deferred_spawns):
                     continue
                 frontier = self.replay_suppressed.get(key)
                 if frontier is not None:
@@ -1101,7 +1544,10 @@ class SimulationRunner:
                         if completed is not None:
                             emitted.append(completed)
                         continue
-                gap = abs(trajectory.electronic.energies[target] - trajectory.electronic.energies[trajectory.state])
+                gap = abs(
+                    trajectory.electronic.energies[target]
+                    - trajectory.electronic.energies[trajectory.state]
+                )
                 if gap > self.config.max_energy_gap:
                     completed = self.monitor.close(key)
                     if completed is not None:
@@ -1113,10 +1559,8 @@ class SimulationRunner:
                         if completed is not None:
                             emitted.append(completed)
                         continue
-                    nac = np.zeros_like(trajectory.positions, dtype=np.complex128)
-                    coupling = abs(
-                        self._npi_tdc(trajectory.electronic)[trajectory.state, target]
-                    )
+                    nac = torch.zeros_like(trajectory.positions, dtype=B.COMPLEX)
+                    coupling = abs(self._npi_tdc(trajectory.electronic)[trajectory.state, target])
                 else:
                     if (
                         trajectory.electronic.nacs is None
@@ -1134,9 +1578,14 @@ class SimulationRunner:
                         else projected_coupling(trajectory, nac)
                     )
                 candidate = SpawnCandidate(
-                    index, target, coupling, trajectory.time,
-                    trajectory.positions.copy(), trajectory.momenta.copy(), nac.copy(),
-                    trajectory.electronic.energies.copy(),
+                    index,
+                    target,
+                    coupling,
+                    trajectory.time,
+                    trajectory.positions.clone(),
+                    trajectory.momenta.clone(),
+                    nac.clone(),
+                    trajectory.electronic.energies.clone(),
                     parent_id=trajectory.identifier,
                 )
                 crossing_entry = None
@@ -1160,8 +1609,8 @@ class SimulationRunner:
                             crossing_entry = dataclasses.replace(
                                 candidate,
                                 time=entry_parent.time,
-                                positions=entry_parent.positions.copy(),
-                                momenta=entry_parent.momenta.copy(),
+                                positions=entry_parent.positions.clone(),
+                                momenta=entry_parent.momenta.clone(),
                             )
                     self._capture_spawn_snapshot(key, crossing_snapshot)
                 completed = self.monitor.observe(candidate, entry=crossing_entry)
@@ -1200,27 +1649,23 @@ class SimulationRunner:
                 trial_child = copy.deepcopy(child)
                 self.state.trajectories.append(trial_child)
                 try:
-                    self._propagate_trajectory(
-                        len(self.state.trajectories) - 1, -trial_dt
-                    )
+                    self._propagate_trajectory(len(self.state.trajectories) - 1, -trial_dt)
                 except ElectronicStructureError as exc:
                     refinable = self._is_refinable_electronic_failure(exc)
-                    refined = (
-                        self._refined_nuclear_time_step(trial_dt)
-                        if refinable
-                        else None
-                    )
+                    refined = self._refined_nuclear_time_step(trial_dt) if refinable else None
                     if refined is None:
                         raise
-                    self.state.events.append({
-                        "kind": "spawn_backprop_refinement",
-                        "time": child.time,
-                        "from_dt": trial_dt,
-                        "to_dt": refined,
-                        "threshold_entry_time": entry_time,
-                        "child": child.label,
-                        "reason": str(exc),
-                    })
+                    self.state.events.append(
+                        {
+                            "kind": "spawn_backprop_refinement",
+                            "time": child.time,
+                            "from_dt": trial_dt,
+                            "to_dt": refined,
+                            "threshold_entry_time": entry_time,
+                            "child": child.label,
+                            "reason": str(exc),
+                        }
+                    )
                     trial_dt = refined
                     continue
                 finally:
@@ -1234,7 +1679,8 @@ class SimulationRunner:
             return
         parent_index = next(
             (
-                index for index, trajectory in enumerate(self.state.trajectories)
+                index
+                for index, trajectory in enumerate(self.state.trajectories)
                 if trajectory.identifier == candidate.parent_id
             ),
             candidate.parent_index,
@@ -1249,29 +1695,31 @@ class SimulationRunner:
         else:
             child = make_child(candidate, parent)
         if child is None:
-            self.state.events.append({"kind": "failed_spawn", "time": candidate.time, "reason": "energy_shell"})
+            self.state.events.append(
+                {"kind": "failed_spawn", "time": candidate.time, "reason": "energy_shell"}
+            )
             self.active_spawn_snapshot = None
             return
         if overlaps_existing(child, self.state.trajectories, self.config.spawn_overlap_max):
-            self.state.events.append({
-                "kind": "failed_spawn", "time": candidate.time,
-                "reason": "maximum_overlap",
-            })
+            self.state.events.append(
+                {
+                    "kind": "failed_spawn",
+                    "time": candidate.time,
+                    "reason": "maximum_overlap",
+                }
+            )
             self.active_spawn_snapshot = None
             return
         parent_energy = float(
-            np.sum(candidate.momenta**2 / (2.0 * parent.masses))
+            torch.sum(candidate.momenta**2 / (2.0 * parent.masses))
             + candidate.energies[parent.state]
         )
         child_energy = float(
-            np.sum(child.momenta**2 / (2.0 * child.masses))
-            + candidate.energies[child.state]
+            torch.sum(child.momenta**2 / (2.0 * child.masses)) + candidate.energies[child.state]
         )
         energy_mismatch = abs(child_energy - parent_energy)
         if energy_mismatch > 1.0e-8:
-            raise RuntimeError(
-                f"spawn energy mismatch {energy_mismatch} Eh exceeds 1e-8 Eh"
-            )
+            raise RuntimeError(f"spawn energy mismatch {energy_mismatch} Eh exceeds 1e-8 Eh")
         # Build the child's missing history back to the threshold-entry time.
         entry_time = candidate.entry_time if candidate.entry_time is not None else candidate.time
         backprop_event_start = len(self.state.events)
@@ -1282,11 +1730,16 @@ class SimulationRunner:
         if snapshot is None:
             raise RuntimeError("spawn replay snapshot is missing")
         if overlaps_existing(child, snapshot.state.trajectories, self.config.spawn_overlap_max):
-            self.state.events.append({
-                "kind": "failed_spawn", "time": candidate.time,
-                "reason": "entry_overlap", "threshold_entry_time": entry_time,
-                "parent": parent.label, "target_state": child.state,
-            })
+            self.state.events.append(
+                {
+                    "kind": "failed_spawn",
+                    "time": candidate.time,
+                    "reason": "entry_overlap",
+                    "threshold_entry_time": entry_time,
+                    "parent": parent.label,
+                    "target_state": child.state,
+                }
+            )
             self.active_spawn_snapshot = None
             return
         frontier_time = self.state.quantum_time
@@ -1296,7 +1749,8 @@ class SimulationRunner:
         self.active_spawn_snapshot = None
         self.state.events.extend(backprop_events)
         restored_parent = next(
-            trajectory for trajectory in self.state.trajectories
+            trajectory
+            for trajectory in self.state.trajectories
             if trajectory.identifier == replay_key[0]
         )
         restored_parent.spawn_count += 1
@@ -1305,21 +1759,26 @@ class SimulationRunner:
         if child.electronic is None:
             self._evaluate_trajectory(index)
         self.replay_suppressed[replay_key] = frontier_time
-        self.state.events.append({
-            "kind": "spawn", "time": candidate.time, "parent": parent.label,
-            "child": child.label, "target_state": child.state, "coupling": candidate.coupling,
-            "index": index,
-            "threshold_entry_time": entry_time,
-            "replay_frontier_time": frontier_time,
-            "energy_mismatch": energy_mismatch,
-            "child_amplitude_at_insertion": 0.0,
-        })
+        self.state.events.append(
+            {
+                "kind": "spawn",
+                "time": candidate.time,
+                "parent": parent.label,
+                "child": child.label,
+                "target_state": child.state,
+                "coupling": candidate.coupling,
+                "index": index,
+                "threshold_entry_time": entry_time,
+                "replay_frontier_time": frontier_time,
+                "energy_mismatch": energy_mismatch,
+                "child_amplitude_at_insertion": 0.0,
+            }
+        )
         self.classical_energy_references[child.identifier] = self._trajectory_energy(child)
         self.state.matrices = None
         self._build_matrices()
         window_id = (
-            f"{self.state.step:08d}-{replay_key[0][:12]}-"
-            f"s{replay_key[1]}-to-{frontier_step:08d}"
+            f"{self.state.step:08d}-{replay_key[0][:12]}-s{replay_key[1]}-to-{frontier_step:08d}"
         )
         entry_snapshot = self._current_snapshot(replay_key)
         self.active_replay = ReplayWindow(
@@ -1331,9 +1790,7 @@ class SimulationRunner:
                 f"spawn:{candidate.parent_index}:{candidate.target_state}:{candidate.time}"
             ),
         )
-        self.writer.begin_replay(
-            window_id, entry_step=self.state.step, frontier_step=frontier_step
-        )
+        self.writer.begin_replay(window_id, entry_step=self.state.step, frontier_step=frontier_step)
         self.writer.write_step(
             self.state,
             self.config.num_states,
@@ -1387,11 +1844,14 @@ class SimulationRunner:
         self.active_replay = None
         if reset_staging and window.spawn_task_identifier not in self.queue.completed:
             self.queue.completed.add(window.spawn_task_identifier)
-            self.state.events.append({
-                "kind": "task", "task": TaskKind.SPAWN.value,
-                "id": window.spawn_task_identifier,
-                "time": self.state.quantum_time,
-            })
+            self.state.events.append(
+                {
+                    "kind": "task",
+                    "task": TaskKind.SPAWN.value,
+                    "id": window.spawn_task_identifier,
+                    "time": self.state.quantum_time,
+                }
+            )
         self._checkpoint()
 
         deferred, self.deferred_spawns = self.deferred_spawns, []
@@ -1438,50 +1898,50 @@ class SimulationRunner:
                 for trajectory in self.previous_step_start_snapshot.state.trajectories
                 if trajectory.previous_wavefunction is not None
             )
-            references.update(
-                self.previous_step_start_snapshot.centroid_wavefunctions.values()
-            )
+            references.update(self.previous_step_start_snapshot.centroid_wavefunctions.values())
         set_references = getattr(self.provider, "set_checkpoint_references", None)
         if callable(set_references):
             set_references(frozenset(references))
         self.checkpoints.save(
-            self.state, self.queue, self.rng, self.config, self.provider,
+            self.state,
+            self.queue,
+            self.rng,
+            self.config,
+            self.provider,
             runtime={
                 "spawn_monitor": self.monitor.to_dict(),
                 "centroid_wavefunctions": {
                     key: value.identifier for key, value in self.centroid_previous.items()
                 },
                 "centroid_nacs": {
-                    key: _array_payload(value)
-                    for key, value in self.centroid_nac_previous.items()
+                    key: _array_payload(value) for key, value in self.centroid_nac_previous.items()
                 },
                 "active_spawn_snapshot": (
                     self.active_spawn_snapshot.to_dict()
-                    if self.active_spawn_snapshot is not None else None
+                    if self.active_spawn_snapshot is not None
+                    else None
                 ),
                 "active_replay": (
-                    self.active_replay.to_dict()
-                    if self.active_replay is not None else None
+                    self.active_replay.to_dict() if self.active_replay is not None else None
                 ),
                 "active_step_snapshot": (
                     self.active_step_snapshot.to_dict()
-                    if self.active_step_snapshot is not None else None
+                    if self.active_step_snapshot is not None
+                    else None
                 ),
                 "previous_step_start_snapshot": (
                     self.previous_step_start_snapshot.to_dict()
-                    if self.previous_step_start_snapshot is not None else None
+                    if self.previous_step_start_snapshot is not None
+                    else None
                 ),
-                "last_quantum_diagnostics": copy.deepcopy(
-                    self.last_quantum_diagnostics
-                ),
+                "last_quantum_diagnostics": copy.deepcopy(self.last_quantum_diagnostics),
                 "classical_energy_references": self.classical_energy_references,
                 "classical_energy_gate_active": self.classical_energy_gate_active,
                 "quantum_energy_reference": self.quantum_energy_reference,
                 "quantum_norm_reference": self.quantum_norm_reference,
                 "quantum_energy_gate_active": self.quantum_energy_gate_active,
                 "replay_suppressed": [
-                    [key[0], key[1], frontier]
-                    for key, frontier in self.replay_suppressed.items()
+                    [key[0], key[1], frontier] for key, frontier in self.replay_suppressed.items()
                 ],
                 "forced_nuclear_time_steps": self.forced_nuclear_time_steps,
                 "runtime_metrics": self.runtime_metrics,
@@ -1500,7 +1960,14 @@ class SimulationRunner:
                 raise RuntimeError(f"task {task.identifier} has incomplete dependencies: {missing}")
             self.executor.execute(task, action)
             self.queue.complete(task)
-            self.state.events.append({"kind": "task", "task": task.kind.value, "id": task.identifier, "time": self.state.quantum_time})
+            self.state.events.append(
+                {
+                    "kind": "task",
+                    "task": task.kind.value,
+                    "id": task.identifier,
+                    "time": self.state.quantum_time,
+                }
+            )
             self._journal_task(task, "completed")
         except BaseException as exc:
             # Replay owns its queue transaction.  Its exception handler restores
@@ -1528,37 +1995,33 @@ class SimulationRunner:
             os.fsync(stream.fileno())
 
     def _execute_trajectory_batch(self, tasks: list[Task], dt: float) -> None:
-        if self.electronic_pool is None or len(tasks) < 2:
-            for index, task in enumerate(tasks):
-                self._execute(
-                    task, lambda current, idx=index: self._propagate_trajectory(idx, dt)
-                )
-            return
-        snapshot = self._current_snapshot(("trajectory-batch", -1))
+        """Propagate all TBFs as one transaction (one batched electronic call)."""
         try:
-            with ThreadPoolExecutor(max_workers=self.electronic_workers) as threads:
-                futures = [
-                    threads.submit(self._propagate_trajectory, index, dt)
-                    for index in range(len(tasks))
-                ]
-                for future in futures:
-                    future.result()
+            for task in tasks:
+                if not task.dependencies <= self.queue.completed:
+                    missing = sorted(task.dependencies - self.queue.completed)
+                    raise RuntimeError(
+                        f"task {task.identifier} has incomplete dependencies: {missing}"
+                    )
+            self._propagate_trajectories(list(range(len(tasks))), dt)
         except BaseException as exc:
-            self._restore_spawn_snapshot(snapshot)
-            self.state.events.append({
-                "kind": "task_failure",
-                "task": "trajectory_batch",
-                "time": self.state.quantum_time,
-                "error": str(exc),
-            })
+            # Replay owns its queue transaction; see _execute.
+            for task in tasks:
+                if self.active_replay is None:
+                    self.queue.fail(task, exc)
+                self._journal_task(task, "failed", str(exc))
             self._checkpoint()
             raise
         for task in tasks:
             self.queue.complete(task)
-            self.state.events.append({
-                "kind": "task", "task": task.kind.value,
-                "id": task.identifier, "time": self.state.quantum_time,
-            })
+            self.state.events.append(
+                {
+                    "kind": "task",
+                    "task": task.kind.value,
+                    "id": task.identifier,
+                    "time": self.state.quantum_time,
+                }
+            )
             self._journal_task(task, "completed")
 
     def _restore_state(self) -> SimulationState:
@@ -1574,10 +2037,8 @@ class SimulationRunner:
             .items()
         }
         self.centroid_nac_previous = {
-            str(key): _array_from_payload(value)
-            for key, value in metadata.get("runtime", {}).get(
-                "centroid_nacs", {}
-            ).items()
+            str(key): B.cplx(_array_from_payload(value))
+            for key, value in metadata.get("runtime", {}).get("centroid_nacs", {}).items()
         }
         active_spawn = metadata.get("runtime", {}).get("active_spawn_snapshot")
         self.active_spawn_snapshot = (
@@ -1591,71 +2052,75 @@ class SimulationRunner:
         self.active_step_snapshot = (
             SpawnReplaySnapshot.from_dict(active_step) if active_step is not None else None
         )
-        previous_step = metadata.get("runtime", {}).get(
-            "previous_step_start_snapshot"
-        )
+        previous_step = metadata.get("runtime", {}).get("previous_step_start_snapshot")
         self.previous_step_start_snapshot = (
-            SpawnReplaySnapshot.from_dict(previous_step)
-            if previous_step is not None else None
+            SpawnReplaySnapshot.from_dict(previous_step) if previous_step is not None else None
         )
         self.last_quantum_diagnostics = dict(
             metadata.get("runtime", {}).get("last_quantum_diagnostics", {})
         )
         self.classical_energy_references = {
             str(key): float(value)
-            for key, value in metadata.get("runtime", {}).get(
-                "classical_energy_references", {}
-            ).items()
+            for key, value in metadata.get("runtime", {})
+            .get("classical_energy_references", {})
+            .items()
         }
         self.classical_energy_gate_active = {
             str(key): bool(value)
-            for key, value in metadata.get("runtime", {}).get(
-                "classical_energy_gate_active", {}
-            ).items()
+            for key, value in metadata.get("runtime", {})
+            .get("classical_energy_gate_active", {})
+            .items()
         }
         quantum_reference = metadata.get("runtime", {}).get("quantum_energy_reference")
         self.quantum_energy_reference = (
             None if quantum_reference is None else float(quantum_reference)
         )
         norm_reference = metadata.get("runtime", {}).get("quantum_norm_reference")
-        self.quantum_norm_reference = (
-            None if norm_reference is None else float(norm_reference)
-        )
+        self.quantum_norm_reference = None if norm_reference is None else float(norm_reference)
         self.quantum_energy_gate_active = bool(
             metadata.get("runtime", {}).get("quantum_energy_gate_active", False)
         )
         self.replay_suppressed = {
             (str(parent), int(target)): float(frontier)
-            for parent, target, frontier in metadata.get("runtime", {}).get(
-                "replay_suppressed", []
-            )
+            for parent, target, frontier in metadata.get("runtime", {}).get("replay_suppressed", [])
         }
         self.forced_nuclear_time_steps = {
             str(key): float(value)
-            for key, value in metadata.get("runtime", {}).get(
-                "forced_nuclear_time_steps", {}
-            ).items()
+            for key, value in metadata.get("runtime", {})
+            .get("forced_nuclear_time_steps", {})
+            .items()
         }
-        self.runtime_metrics.update({
-            str(key): float(value)
-            for key, value in metadata.get("runtime", {}).get(
-                "runtime_metrics", {}
-            ).items()
-        })
+        self.runtime_metrics.update(
+            {
+                str(key): float(value)
+                for key, value in metadata.get("runtime", {}).get("runtime_metrics", {}).items()
+            }
+        )
         trajectories = []
         for index, item in enumerate(metadata["trajectories"]):
             trajectory = TrajectoryBasisFunction(
-                positions=arrays[f"t{index}_positions"], momenta=arrays[f"t{index}_momenta"],
-                widths=arrays[f"t{index}_widths"], masses=arrays[f"t{index}_masses"],
-                state=item["state"], time=item["time"], label=item["label"],
-                identifier=item["identifier"], parent_id=item["parent_id"], generation=item["generation"],
-                phase=item["phase"], last_spawn_time=item["last_spawn_time"], spawn_count=item["spawn_count"],
-                previous_wavefunction=WavefunctionState(item["wavefunction_id"]) if item.get("wavefunction_id") else None,
+                positions=arrays[f"t{index}_positions"],
+                momenta=arrays[f"t{index}_momenta"],
+                widths=arrays[f"t{index}_widths"],
+                masses=arrays[f"t{index}_masses"],
+                state=item["state"],
+                time=item["time"],
+                label=item["label"],
+                identifier=item["identifier"],
+                parent_id=item["parent_id"],
+                generation=item["generation"],
+                phase=item["phase"],
+                last_spawn_time=item["last_spawn_time"],
+                spawn_count=item["spawn_count"],
+                previous_wavefunction=WavefunctionState(item["wavefunction_id"])
+                if item.get("wavefunction_id")
+                else None,
             )
             if f"t{index}_energies" in arrays:
                 trajectory.electronic = ElectronicStructureResult(
                     energies=arrays[f"t{index}_energies"],
-                    gradients=arrays.get(f"t{index}_gradients"), nacs=arrays.get(f"t{index}_nacs"),
+                    gradients=arrays.get(f"t{index}_gradients"),
+                    nacs=arrays.get(f"t{index}_nacs"),
                     state_overlaps=arrays.get(f"t{index}_state_overlaps"),
                     gradient_mask=arrays.get(f"t{index}_gradient_mask"),
                     nac_mask=arrays.get(f"t{index}_nac_mask"),
@@ -1665,7 +2130,11 @@ class SimulationRunner:
         if all(key in arrays for key in ("H", "S", "Sdot")):
             matrices = MatrixSet(arrays["S"], arrays["H"], arrays["Sdot"])
         return SimulationState(
-            trajectories, arrays["amplitudes"], metadata["quantum_time"], metadata["step"], matrices,
+            trajectories,
+            arrays["amplitudes"],
+            metadata["quantum_time"],
+            metadata["step"],
+            matrices,
             metadata.get("events", []),
         )
 
@@ -1681,8 +2150,7 @@ class SimulationRunner:
             self._restore_spawn_snapshot(self.active_step_snapshot)
             self.active_step_snapshot = None
         if not self.is_restart and self.state.step == 0:
-            for index in range(len(self.state.trajectories)):
-                self._evaluate_trajectory(index)
+            self._evaluate_trajectories(list(range(len(self.state.trajectories))))
             self._build_matrices()
             self._check_classical_energies()
             initial_quantum_energy = self._check_quantum_energy()
@@ -1702,37 +2170,45 @@ class SimulationRunner:
         target_time = self.config.simulation_time
         if stop_after_time is not None:
             target_time = min(target_time, max(self.state.quantum_time, float(stop_after_time)))
-        target_step = None if stop_after_step is None else max(self.state.step, int(stop_after_step))
-        while (
-            self.state.quantum_time < target_time - 1.0e-12
-            and (target_step is None or self.state.step < target_step)
+        target_step = (
+            None if stop_after_step is None else max(self.state.step, int(stop_after_step))
+        )
+        while self.state.quantum_time < target_time - 1.0e-12 and (
+            target_step is None or self.state.step < target_step
         ):
             self.centroid_cache.clear()
-            for index, trajectory in enumerate(self.state.trajectories):
-                if trajectory.electronic is None:
-                    self._evaluate_trajectory(index)
+            self._evaluate_missing_trajectories()
 
             dt = self._nuclear_time_step(target_time)
             start_in_coupling = self._coupling_region_active()
             start_matrices = self.state.matrices or self._build_matrices(dt)
             removed = prune_by_overlap(self.state, self.config.overlap_threshold)
             if removed:
-                self.state.events.append({
-                    "kind": "prune", "time": self.state.quantum_time, "indices": removed,
-                })
+                self.state.events.append(
+                    {
+                        "kind": "prune",
+                        "time": self.state.quantum_time,
+                        "indices": removed,
+                    }
+                )
                 start_matrices = self._build_matrices(dt)
 
             for candidate in self._observe_spawning():
                 if self._in_replay:
                     self.deferred_spawns.append(candidate)
                     continue
-                task = self.queue.add(TaskKind.SPAWN, candidate.time, f"spawn:{candidate.parent_index}:{candidate.target_state}:{candidate.time}")
+                task = self.queue.add(
+                    TaskKind.SPAWN,
+                    candidate.time,
+                    f"spawn:{candidate.parent_index}:{candidate.target_state}:{candidate.time}",
+                )
                 self._execute(task, lambda current, item=candidate: self._spawn(item))
                 start_matrices = self._build_matrices(dt)
 
             self.active_step_snapshot = self._current_snapshot(
                 (f"outer-step-{self.state.step}", -1)
             )
+            start_phases = self._tbf_phases()
             if not self._in_replay:
                 self._checkpoint()
 
@@ -1754,39 +2230,31 @@ class SimulationRunner:
                 # hard stops.
                 if (
                     self._is_refinable_electronic_failure(exc)
-                    and self._retry_nuclear_step(
-                        self.active_step_snapshot, dt, str(exc)
-                    )
+                    and not getattr(exc, "refinement_exhausted", False)
+                    and self._retry_nuclear_step(self.active_step_snapshot, dt, str(exc))
                 ):
                     continue
                 raise
             self.state.quantum_time += dt
             self.state.step += 1
             self.centroid_cache.clear()
-            for index, trajectory in enumerate(self.state.trajectories):
-                if trajectory.electronic is None:
-                    self._evaluate_trajectory(index)
+            self._evaluate_missing_trajectories()
             coupling_dt = self.config.coupling_time_step or self.config.time_step
             if (
                 dt > coupling_dt + 1.0e-15
                 and not start_in_coupling
                 and self._coupling_region_active()
+                and self._retry_nuclear_step(self.active_step_snapshot, dt, "coupling_region_entry")
             ):
-                if self._retry_nuclear_step(
-                    self.active_step_snapshot, dt, "coupling_region_entry"
-                ):
-                    continue
+                continue
             try:
                 end_matrices = self._build_matrices(dt)
             except ElectronicStructureError as exc:
                 # Interstate centroid histories are independent electronic
                 # paths.  A root-continuity rejection there must refine the
                 # same complete nuclear interval as a rejected TBF endpoint.
-                if (
-                    self._is_refinable_electronic_failure(exc)
-                    and self._retry_nuclear_step(
-                        self.active_step_snapshot, dt, str(exc)
-                    )
+                if self._is_refinable_electronic_failure(exc) and self._retry_nuclear_step(
+                    self.active_step_snapshot, dt, str(exc)
                 ):
                     continue
                 raise
@@ -1802,9 +2270,7 @@ class SimulationRunner:
                 if (
                     self.config.adaptive_classical_timestep
                     and "classical energy violation" in str(exc)
-                    and self._retry_nuclear_step(
-                        self.active_step_snapshot, dt, str(exc)
-                    )
+                    and self._retry_nuclear_step(self.active_step_snapshot, dt, str(exc))
                 ):
                     continue
                 raise
@@ -1816,114 +2282,23 @@ class SimulationRunner:
                 dependencies=[task.identifier for task in propagation_tasks],
             )
 
-            def quantum_action(_task: Task) -> None:
-                before = metric_norm(self.state.amplitudes, start_matrices.overlap)
-                if self.quantum_norm_reference is None:
-                    self.quantum_norm_reference = before
-                if self.config.quantum_integrator == "cayley":
-                    rejected_thresholds = []
-                    failure: QuantumPropagationError | None = None
-                    for regularization in self._regularization_ladder():
-                        try:
-                            result = adaptive_cayley_step(
-                                self.state.amplitudes,
-                                start_matrices,
-                                end_matrices,
-                                dt,
-                                threshold=regularization,
-                                convergence_tolerance=self.config.norm_tolerance,
-                                norm_tolerance=min(self.config.norm_tolerance, 1.0e-10),
-                                min_time_step=self.config.min_time_step,
-                            )
-                            break
-                        except QuantumPropagationError as exc:
-                            failure = exc
-                            rejected_thresholds.append(regularization)
-                    else:
-                        assert failure is not None
-                        result = failure.result
-                        self.last_quantum_diagnostics = {
-                            "quantum_substeps": result.substeps,
-                            "raw_norm_before": result.norm_before,
-                            "raw_norm_after": result.norm_after_raw,
-                            "quantum_convergence_error": result.convergence_error,
-                            "metric_compatibility_residual": result.metric_residual,
-                            "retained_overlap_eigenvalues": result.retained_overlap_eigenvalues,
-                            "quantum_converged": 0,
-                            "regularization_threshold": rejected_thresholds[-1],
-                            "rejected_regularization_thresholds": rejected_thresholds,
-                        }
-                        raise failure
-                    self.state.amplitudes = result.amplitudes
-                    self.last_quantum_diagnostics = {
-                        "quantum_substeps": result.substeps,
-                        "raw_norm_before": result.norm_before,
-                        "raw_norm_after": result.norm_after_raw,
-                        "quantum_convergence_error": result.convergence_error,
-                        "metric_compatibility_residual": result.metric_residual,
-                        "retained_overlap_eigenvalues": result.retained_overlap_eigenvalues,
-                        "quantum_converged": 1,
-                        "regularization_threshold": regularization,
-                        "rejected_regularization_thresholds": rejected_thresholds,
-                    }
-                else:
-                    propagated = rk45_step(
-                        self.state.amplitudes,
-                        start_matrices,
-                        dt,
-                        self.config.regularization_threshold,
-                        end_matrices,
-                    )
-                    after = metric_norm(propagated, end_matrices.overlap)
-                    if abs(after - before) > min(self.config.norm_tolerance, 1.0e-10):
-                        raise RuntimeError(
-                            f"quantum norm violation: before={before}, after={after}"
-                        )
-                    # Preserve the accepted raw solution.  The norm gate above
-                    # detects drift; rescaling here would conceal it.
-                    self.state.amplitudes = propagated
-                    self.last_quantum_diagnostics = {
-                        "quantum_substeps": 1,
-                        "raw_norm_before": before,
-                        "raw_norm_after": after,
-                        "quantum_convergence_error": 0.0,
-                        "metric_compatibility_residual": np.nan,
-                        "quantum_converged": 1,
-                    }
-                self.state.matrices = end_matrices
-                population_sum = float(
-                    np.sum(self.state.populations(num_states=self.config.num_states))
+            phases = None
+            if start_phases is not None:
+                end_phases = self._tbf_phases()
+                phases = GaussianPhases(
+                    start=start_phases[0],
+                    end=end_phases[0],
+                    start_rate=start_phases[1],
+                    end_rate=end_phases[1],
                 )
-                endpoint_norm = metric_norm(
-                    self.state.amplitudes, end_matrices.overlap
-                )
-                # The adaptive step still targets a 1e-10 local metric defect.
-                # Accumulated roundoff is monitored separately so a harmless
-                # long-time O(1e-10) drift does not terminate production.
-                absolute_norm_tolerance = self.config.cumulative_norm_tolerance
-                if abs(endpoint_norm - self.quantum_norm_reference) > absolute_norm_tolerance:
-                    raise RuntimeError(
-                        "cumulative quantum norm violation: "
-                        f"reference={self.quantum_norm_reference}, "
-                        f"current={endpoint_norm}, tolerance={absolute_norm_tolerance}"
-                    )
-                if abs(population_sum - endpoint_norm) > 1.0e-10:
-                    raise RuntimeError(
-                        "state population sum is inconsistent with metric norm: "
-                        f"populations={population_sum}, norm={endpoint_norm}"
-                    )
-                quantum_energy = self._check_quantum_energy()
-                self.last_quantum_diagnostics["quantum_energy_checked"] = quantum_energy
-                self.last_quantum_diagnostics["quantum_energy_reference"] = (
-                    self.quantum_energy_reference
-                )
-                self.last_quantum_diagnostics["quantum_energy_drift"] = (
-                    quantum_energy - self.quantum_energy_reference
-                )
-                self.last_quantum_diagnostics["state_population_sum"] = population_sum
 
             try:
-                self._execute(quantum, quantum_action)
+                self._execute(
+                    quantum,
+                    lambda _task, start=start_matrices, end=end_matrices, step=dt, ph=phases: (
+                        self._propagate_amplitudes(start, end, step, ph)
+                    ),
+                )
             except RuntimeError as exc:
                 if "energy violation" in str(exc) and self._retry_nuclear_step(
                     self.active_step_snapshot, dt, str(exc)
@@ -1937,8 +2312,10 @@ class SimulationRunner:
             self.last_quantum_diagnostics["peak_rss_bytes"] = float(usage.ru_maxrss)
             process_times = os.times()
             self.last_quantum_diagnostics["cpu_seconds"] = float(
-                process_times.user + process_times.system
-                + process_times.children_user + process_times.children_system
+                process_times.user
+                + process_times.system
+                + process_times.children_user
+                + process_times.children_system
             )
             self.last_quantum_diagnostics["nuclear_time_step"] = dt
             if (
@@ -1951,13 +2328,16 @@ class SimulationRunner:
                     f"output:{self.state.step}",
                     dependencies=[quantum.identifier],
                 )
-                self._execute(output, lambda current: self.writer.write_step(
-                    self.state,
-                    self.config.num_states,
-                    self.last_quantum_diagnostics,
-                    self.classical_energy_references,
-                    self.quantum_energy_reference,
-                ))
+                self._execute(
+                    output,
+                    lambda current: self.writer.write_step(
+                        self.state,
+                        self.config.num_states,
+                        self.last_quantum_diagnostics,
+                        self.classical_energy_references,
+                        self.quantum_energy_reference,
+                    ),
+                )
             self.previous_step_start_snapshot = self.active_step_snapshot
             self.active_step_snapshot = None
             if not self._in_replay:
@@ -1965,8 +2345,11 @@ class SimulationRunner:
         if self.state.quantum_time < self.config.simulation_time - 1.0e-12:
             self._checkpoint()
             return SimulationResult(
-                self.run_directory, self.run_directory / "simulation.h5", self.checkpoints.current,
-                self.state, tuple(self.state.events),
+                self.run_directory,
+                self.run_directory / "simulation.h5",
+                self.checkpoints.current,
+                self.state,
+                tuple(self.state.events),
             )
         spawned_at_end = False
         for candidate in self.monitor.flush():
@@ -1974,8 +2357,7 @@ class SimulationRunner:
             self._spawn(candidate)
             spawned_at_end |= len(self.state.trajectories) > before
         if spawned_at_end:
-            for index in range(len(self.state.trajectories)):
-                self._evaluate_trajectory(index)
+            self._evaluate_trajectories(list(range(len(self.state.trajectories))))
             self._build_matrices()
             self.writer.write_step(
                 self.state,
@@ -1986,8 +2368,11 @@ class SimulationRunner:
             )
         self._checkpoint()
         return SimulationResult(
-            self.run_directory, self.run_directory / "simulation.h5", self.checkpoints.current,
-            self.state, tuple(self.state.events),
+            self.run_directory,
+            self.run_directory / "simulation.h5",
+            self.checkpoints.current,
+            self.state,
+            tuple(self.state.events),
         )
 
 
@@ -2010,9 +2395,19 @@ def restart_from_checkpoint(
     provider: ElectronicStructureProvider | None = None,
     *,
     simulation_time: float | None = None,
+    device: str | None = None,
 ) -> SimulationResult:
+    """Resume from a checkpoint, optionally on a different ``device``.
+
+    Checkpoints hold host arrays only, so a run saved on a GPU restarts on the
+    CPU (or another GPU) and vice versa; results agree to floating-point roundoff.
+    """
     checkpoint_directory = Path(checkpoint_directory).resolve()
-    current = checkpoint_directory if checkpoint_directory.name == "current" else checkpoint_directory / "current"
+    current = (
+        checkpoint_directory
+        if checkpoint_directory.name == "current"
+        else checkpoint_directory / "current"
+    )
     metadata = json.loads((current / "checkpoint.json").read_text())
     config = config_from_dict(metadata["config"])
     if simulation_time is not None:
@@ -2024,4 +2419,6 @@ def restart_from_checkpoint(
             )
         config = dataclasses.replace(config, simulation_time=endpoint)
     config = dataclasses.replace(config, run_directory=current.parent.parent)
+    if device is not None:
+        config = dataclasses.replace(config, device=str(device))
     return run(config, provider, restart=True)
