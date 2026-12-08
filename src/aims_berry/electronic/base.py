@@ -17,6 +17,7 @@ class ElectronicProperties(enum.StrEnum):
     GRADIENTS = "gradients"
     NACS = "nacs"
     STATE_OVERLAPS = "state_overlaps"
+    HESSIAN = "hessian"  # of the active state, (3N, 3N); used for Wigner initial conditions
     DIPOLES = "dipoles"
     CHARGES = "charges"
 
@@ -129,6 +130,7 @@ class ElectronicStructureResult:
     metadata: dict[str, Any] = dataclasses.field(default_factory=dict)
     gradient_mask: torch.Tensor | None = None
     nac_mask: torch.Tensor | None = None
+    hessian: torch.Tensor | None = None  # Cartesian Hessian of the active state, Eh/bohr^2
 
     def __post_init__(self) -> None:
         # Tensors keep their device; NumPy/array-likes land on the simulation device.
@@ -147,6 +149,7 @@ class ElectronicStructureResult:
         self.charges = _optional(self.charges, B.real, device)
         self.gradient_mask = _optional(self.gradient_mask, B.boolean, device)
         self.nac_mask = _optional(self.nac_mask, B.boolean, device)
+        self.hessian = _optional(self.hessian, B.real, device)
         return self
 
     def gradient_at_state(self, state_index: int) -> torch.Tensor:
@@ -237,6 +240,13 @@ class ElectronicStructureResult:
                     raise ElectronicStructureError("provider omitted a requested NAC pair")
         if ElectronicProperties.STATE_OVERLAPS in requested and self.state_overlaps is None:
             raise ElectronicStructureError("provider omitted requested state overlaps")
+        if ElectronicProperties.HESSIAN in requested:
+            if self.hessian is None:
+                raise ElectronicStructureError("provider omitted the requested Hessian")
+            if tuple(self.hessian.shape) != (3 * natom, 3 * natom):
+                raise ElectronicStructureError(f"hessian must have shape {(3 * natom, 3 * natom)}")
+            if not bool(torch.all(torch.isfinite(self.hessian))):
+                raise ElectronicStructureError("the Hessian contains non-finite values")
         return self
 
 

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from aims_berry.config import AU_TIME_PER_FS, ConfigError, load_config
-from aims_berry.geometry import masses_and_widths, read_xyz, sample_wigner
+from aims_berry.geometry import masses_and_widths, read_hessian, read_xyz, sample_wigner
 
 
 def _write(tmp_path: Path, extra: str = "") -> Path:
@@ -86,19 +86,12 @@ def test_ethylene_production_config_and_wigner_sample_are_reproducible():
     config = load_config(root / "examples/ethylene_pyscf/production.in")
     atoms, equilibrium = read_xyz(config.geometry, config.geometry_units)
     masses, _ = masses_and_widths(atoms, config.gaussian_widths)
+    hessian = read_hessian(config.hessian, config.hessian_units, len(atoms))
     first = sample_wigner(
-        equilibrium,
-        masses,
-        config.hessian,
-        np.random.default_rng(config.random_seed),
-        config.temperature,
+        equilibrium, masses, hessian, np.random.default_rng(config.random_seed), config.temperature
     )
     second = sample_wigner(
-        equilibrium,
-        masses,
-        config.hessian,
-        np.random.default_rng(config.random_seed),
-        config.temperature,
+        equilibrium, masses, hessian, np.random.default_rng(config.random_seed), config.temperature
     )
     assert config.num_states == 3
     assert config.state_weights == pytest.approx((1 / 3, 1 / 3, 1 / 3))
@@ -123,14 +116,11 @@ def test_ethylene_production_config_and_wigner_sample_are_reproducible():
     assert config.provider_option_dict()["continuity_policy"] == "record"
     assert config.provider_option_dict()["energy_gradient_consistency_tolerance"] == 1.0e-4
     assert config.simulation_time / AU_TIME_PER_FS == pytest.approx(249.9916951526321)
-    assert np.array_equal(first[0], second[0])
-    assert np.array_equal(first[1], second[1])
-    assert np.all(np.isfinite(first[0]))
-    assert np.all(np.isfinite(first[1]))
-    hessian = np.loadtxt(config.hessian).reshape(equilibrium.size, equilibrium.size)
-    inv_sqrt_mass = 1.0 / np.sqrt(masses)
-    mass_weighted = hessian * inv_sqrt_mass[:, None] * inv_sqrt_mass[None, :]
-    assert np.count_nonzero(np.linalg.eigvalsh(mass_weighted) > 1.0e-10) == 12
+    assert np.array_equal(first.positions, second.positions)
+    assert np.array_equal(first.momenta, second.momenta)
+    assert np.all(np.isfinite(first.positions))
+    assert np.all(np.isfinite(first.momenta))
+    assert first.rigid_body_projected and first.wavenumbers.size == 12  # 3N - 6
 
 
 def test_ethylene_protocol_manifest_matches_production_controls():

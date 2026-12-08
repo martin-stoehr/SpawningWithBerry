@@ -13,6 +13,7 @@ simulation_time 10335 au
 random_seed 87062
 initial_condition wigner
 hessian ethylene_mp2_631gstar_hessian.txt
+hessian_units hartree/bohr^2
 temperature 0
 
 electronic_method sa_casscf

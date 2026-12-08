@@ -96,6 +96,7 @@ def test_fomo_gradients_match_energy_differences_and_batch_sizes_may_change():
     assert not fomo.state_tracking
     geometry = _distorted(seed=8)
     result = fomo.evaluate_batch([_request(geometry), _request(_distorted(seed=9))])[0]
+    assert result.metadata["provider_events"] == []  # untracked: nothing to record per call
     step = 1e-4 * BOHR_PER_ANGSTROM
     displaced = []
     for atom in range(6):
@@ -261,3 +262,51 @@ def test_a_seeded_cvx_request_starts_from_its_relatives_warm_start(cvx, monkeypa
     assert torch.allclose(child.energies, continued.energies, atol=1e-9, rtol=0)
     assert child.metadata["ci_root_diagonal_overlaps"] is None  # a seed is not a history
     assert torch.allclose(child.energies, cold.energies, atol=1e-7, rtol=0)
+
+
+def test_cvx_convergence_failures_say_what_failed(cvx):
+    message = cvx._convergence_failure(
+        {
+            "converged": torch.tensor([True, False]),
+            "states_not_converged": torch.tensor([[False, False, False], [False, True, False]]),
+            "initial_orbital_gap": torch.tensor([1.3, 0.05]),
+        },
+        1,
+    )
+    assert "CVX-HF reference" in message and "CVX states [1]" in message
+    assert "0.050 eV" in message and "ill-conditioned" in message
+    assert "SCF" not in message
+
+
+@pytest.mark.filterwarnings("ignore:The PyTorch API of nested tensors:UserWarning")
+def test_ground_state_hessian_matches_finite_differences(provider):
+    geometry = _distorted(seed=11, scale=0.05)
+    request = dataclasses.replace(
+        _request(geometry, active=0),
+        properties=frozenset(
+            {
+                ElectronicProperties.ENERGIES,
+                ElectronicProperties.GRADIENTS,
+                ElectronicProperties.HESSIAN,
+            }
+        ),
+        gradient_states=(0,),
+        nac_pairs=None,
+    )
+    hessian = B.to_numpy(provider.evaluate(request).hessian)
+    np.testing.assert_allclose(hessian, hessian.T, atol=1e-10)
+    direction = np.random.default_rng(5).normal(size=geometry.shape)
+    direction /= np.linalg.norm(direction)
+    step = 1e-3
+    gradients = [
+        B.to_numpy(
+            provider.evaluate(
+                _request(geometry + sign * step * direction, gradients=True, active=0)
+            ).gradients[0]
+        ).reshape(-1)
+        for sign in (1.0, -1.0)
+    ]
+    numeric = (gradients[0] - gradients[1]) / (2 * step)
+    np.testing.assert_allclose(hessian @ direction.reshape(-1), numeric, atol=2e-6)
+    with pytest.raises(Exception, match="ground state only"):
+        provider.evaluate(dataclasses.replace(request, active_state=1, gradient_states=(1,)))

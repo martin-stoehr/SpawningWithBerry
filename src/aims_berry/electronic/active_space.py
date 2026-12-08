@@ -29,38 +29,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-# Single-bond covalent radii in Angstrom (Pyykko & Atsumi 2009).
-COVALENT_RADII = {
-    1: 0.32,
-    5: 0.85,
-    6: 0.75,
-    7: 0.71,
-    8: 0.63,
-    9: 0.64,
-    14: 1.16,
-    15: 1.11,
-    16: 1.03,
-    17: 0.99,
-    35: 1.14,
-    53: 1.33,
-}
-BOND_SCALE = 1.25
-
-
-def bonded_neighbours(
-    atomic_numbers: Sequence[int], coordinates: np.ndarray, scale: float = BOND_SCALE
-) -> list[list[int]]:
-    """Neighbour lists from covalent radii; ``coordinates`` in Angstrom."""
-    numbers = [int(z) for z in atomic_numbers]
-    try:
-        radii = np.array([COVALENT_RADII[z] for z in numbers])
-    except KeyError as exc:
-        raise ValueError(f"no covalent radius for Z = {exc.args[0]}") from None
-    xyz = np.asarray(coordinates, dtype=float)
-    distances = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
-    bonded = distances < scale * (radii[:, None] + radii[None])
-    np.fill_diagonal(bonded, False)
-    return [np.flatnonzero(row).tolist() for row in bonded]
+from ..geometry import BOND_SCALE, COVALENT_RADII, bonded_neighbours  # noqa: F401 (re-exported)
 
 
 def default_pi_atoms(atomic_numbers: Sequence[int], neighbours: list[list[int]]) -> list[int]:

@@ -1,5 +1,5 @@
 6
-OM3 cvx S0 minimum (angstrom), make_ground_state_hessian.py
+OM3 CVX-NDDO S0 minimum (angstrom); BFGS on the aims-cvx.in electronic structure (max |gradient| 7e-8 Eh/bohr)
 C -0.665379388446  0.000000000000 -0.000000000000
 C  0.665379388446  0.000000000000  0.000000000000
 H -1.251249308539  0.921855107735  0.000000000000

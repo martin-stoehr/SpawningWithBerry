@@ -16,7 +16,9 @@ tbf_phase lagrangian
 simulation_time 400 au
 random_seed 87062
 initial_condition wigner
-hessian ethylene_om3_cvx_hessian.txt
+# S0 Hessian at the S0 minimum `geometry`, from the provider (PySEQM autodiff second
+# derivatives on the electronic structure below); written to <run_directory>/initial_hessian.txt
+hessian provider
 temperature 0
 
 electronic_method cvx

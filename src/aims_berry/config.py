@@ -15,6 +15,9 @@ class ConfigError(ValueError):
     """Raised for a configuration error with source context."""
 
 
+HESSIAN_FROM_PROVIDER = "provider"  # `hessian provider`: request it at the reference geometry
+
+
 @dataclasses.dataclass(frozen=True)
 class ObservableSpec:
     kind: Literal["bond", "angle", "dihedral"]
@@ -35,8 +38,11 @@ class SimulationConfig:
     random_seed: int = 0
     initial_condition: Literal["direct", "file", "wigner"] = "file"
     momenta: Path | None = None
-    hessian: Path | None = None
+    hessian: Path | Literal["provider"] | None = None  # a file, or ask the provider
+    hessian_units: str | None = None
     temperature: float = 0.0
+    max_initial_bond_strain: float | None = 0.3
+    wigner_min_wavenumber: float = 1.0
     electronic_method: str = "sa_casscf"
     scf_method: str = "rhf"
     basis: str = "sto-3g"
@@ -126,6 +132,28 @@ class SimulationConfig:
             raise ConfigError("active_orbitals is required for sa_casscf")
         if self.initial_condition == "wigner" and self.hessian is None:
             raise ConfigError("hessian is required for Wigner initial conditions")
+        if self.hessian == HESSIAN_FROM_PROVIDER:
+            if self.hessian_units is not None:
+                raise ConfigError(
+                    "hessian_units applies to a Hessian file; `hessian provider` is in atomic units"
+                )
+        elif self.hessian is not None:
+            from .geometry import HESSIAN_UNITS
+
+            if self.hessian_units is None:
+                raise ConfigError(
+                    f"hessian_units is required with a hessian: one of {sorted(HESSIAN_UNITS)}"
+                )
+            if self.hessian_units.lower() not in HESSIAN_UNITS:
+                raise ConfigError(
+                    f"hessian_units must be one of {sorted(HESSIAN_UNITS)}, got {self.hessian_units!r}"
+                )
+        if not self.wigner_min_wavenumber >= 0:
+            raise ConfigError("wigner_min_wavenumber must be a non-negative wavenumber (cm^-1)")
+        if self.max_initial_bond_strain is not None and not self.max_initial_bond_strain > 0:
+            raise ConfigError(
+                "max_initial_bond_strain must be positive (or none to disable the check)"
+            )
         if self.initial_condition not in {"direct", "file", "wigner"}:
             raise ConfigError("initial_condition must be direct, file, or wigner")
         if self.coupling_mode not in {"auto", "npi", "nac"}:
@@ -213,7 +241,10 @@ _SCALAR_TYPES: dict[str, type] = {
     "initial_condition": str,
     "momenta": Path,
     "hessian": Path,
+    "hessian_units": str,
     "temperature": float,
+    "max_initial_bond_strain": float,
+    "wigner_min_wavenumber": float,
     "electronic_method": str,
     "scf_method": str,
     "basis": str,
@@ -267,6 +298,7 @@ _TIME_KEYS = {
     "min_time_step",
     "minimum_nuclear_time_step",
 }
+_OPTIONAL_SCALARS = {"max_initial_bond_strain"}  # `none` disables
 _LIST_KEYS = {"state_weights", "gaussian_widths", "nuclear_masses"}
 _REQUIRED = {"provider", "geometry", "num_states", "initial_state", "time_step", "simulation_time"}
 
@@ -370,6 +402,8 @@ def load_config(path: str | Path) -> SimulationConfig:
                     if not isinstance(value, bool):
                         raise ValueError("expected true/false, yes/no, or on/off")
                     raw[key] = value
+                elif key in _OPTIONAL_SCALARS and values[0].lower() in {"none", "null"}:
+                    raw[key] = None
                 else:
                     raw[key] = typ(values[0])
             else:
@@ -380,8 +414,10 @@ def load_config(path: str | Path) -> SimulationConfig:
     if missing:
         raise ConfigError(f"{source}: missing required keywords: {', '.join(missing)}")
     base = source.parent
+    if str(raw.get("hessian")) == HESSIAN_FROM_PROVIDER:
+        raw["hessian"] = HESSIAN_FROM_PROVIDER
     for key in ("geometry", "momenta", "hessian", "run_directory"):
-        if key in raw and raw[key] is not None and not raw[key].is_absolute():
+        if isinstance(raw.get(key), Path) and not raw[key].is_absolute():
             raw[key] = (base / raw[key]).resolve()
     raw["provider_options"] = tuple(provider_options)
     raw["observables"] = tuple(observables)
@@ -391,13 +427,20 @@ def load_config(path: str | Path) -> SimulationConfig:
 
 # Serialized configs (checkpoints, histories) written before these keywords existed
 # ran with these values; keep them so that restarts continue exactly as started.
-_LEGACY_DEFAULTS = {"tbf_phase": "frozen", "nuclear_substepping": "global"}
+# (Hessians were read in Eh/bohr^2 before hessian_units existed.)
+_LEGACY_DEFAULTS = {
+    "tbf_phase": "frozen",
+    "nuclear_substepping": "global",
+    "hessian_units": "hartree/bohr^2",
+}
 
 
 def config_from_dict(data: dict[str, Any]) -> SimulationConfig:
     values = {**_LEGACY_DEFAULTS, **dict(data)}
+    if values.get("hessian") == HESSIAN_FROM_PROVIDER:
+        values["hessian_units"] = None
     for key in ("geometry", "momenta", "hessian", "run_directory", "source"):
-        if values.get(key) is not None:
+        if values.get(key) is not None and values[key] != HESSIAN_FROM_PROVIDER:
             values[key] = Path(values[key])
     values["state_weights"] = tuple(values.get("state_weights", ()))
     values["gaussian_widths"] = tuple(values.get("gaussian_widths", ()))

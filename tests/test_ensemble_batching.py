@@ -54,6 +54,7 @@ def _base(tmp_path):
         simulation_time=12.0,
         initial_condition="wigner",
         hessian=_hessian(tmp_path),
+        hessian_units="hartree/bohr^2",
         electronic_method="custom",
         coupling_mode="nac",
         spawn_threshold=0.03,
@@ -159,7 +160,8 @@ def test_input_file_and_script_interfaces(tmp_path):
     (tmp_path / "aims.in").write_text(
         "provider custom\nprovider_option factory toy:make\ngeometry h.xyz\ngeometry_units bohr\n"
         "num_states 2\ninitial_state 1\ntime_step 1.0 au\nsimulation_time 3.0 au\n"
-        "initial_condition wigner\nhessian hessian.txt\nelectronic_method custom\n"
+        "initial_condition wigner\nhessian hessian.txt\nhessian_units hartree/bohr^2\n"
+        "electronic_method custom\n"
         "write_readable false\nrun_directory runs\n"
         "ensemble_seeds 5:8\nensemble_transport threads\nensemble_max_wait 2.5\n"
     )

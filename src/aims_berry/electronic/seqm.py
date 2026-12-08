@@ -21,6 +21,7 @@ Units: PySEQM works in eV and Angstrom; results are converted to Hartree and boh
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import time
 import uuid
@@ -96,7 +97,7 @@ class SeqmProvider(BaseProvider):
     errors the dynamics treat as refinable (it halves the nuclear step).
     """
 
-    capabilities = ProviderCapabilities(energies=True, gradients=True, nacs=True)
+    capabilities = ProviderCapabilities(energies=True, gradients=True, nacs=True, hessian=True)
 
     def __init__(
         self,
@@ -214,6 +215,7 @@ class SeqmProvider(BaseProvider):
                 retryable=False,
             )
         self._selection_engines: dict[tuple[int, ...], tuple[dict[str, Any], Any]] = {}
+        self._hessians: dict[bytes, torch.Tensor] = {}  # S0 Hessians by molecule and geometry
         seqm, ElectronicStructure, *_ = _imports()
         parameters: dict[str, Any] = {
             "method": method,
@@ -478,10 +480,21 @@ class SeqmProvider(BaseProvider):
         PySEQM's fixed cost per call (~1 s on a GPU) dominates the extra backward work.
         With
         ``return_exceptions`` a molecule's failure is returned in its slot instead of
-        aborting the whole batch.
+        aborting the whole batch.  Hessian requests are evaluated one by one (see `_hessian`).
         """
+        outputs: list[Any] = [None] * len(requests)
+        for index, request in enumerate(requests):
+            if ElectronicProperties.HESSIAN in request.properties:
+                try:
+                    outputs[index] = self._with_hessian(request)
+                except ElectronicStructureError as error:
+                    if not return_exceptions:
+                        raise
+                    outputs[index] = error
         groups: dict[tuple[Any, ...], list[int]] = {}
         for index, request in enumerate(requests):
+            if outputs[index] is not None:
+                continue
             self.capabilities.require(request.properties)
             if len(request.states) > self.num_states or tuple(request.states) != tuple(
                 range(len(request.states))
@@ -500,7 +513,6 @@ class SeqmProvider(BaseProvider):
                 warm,
             )
             groups.setdefault(key, []).append(index)
-        outputs: list[Any] = [None] * len(requests)
         for (numbers, _device, _warm), members in groups.items():
             group = [requests[index] for index in members]
             for index, value in zip(members, self._evaluate_molecules(numbers, group)):
@@ -508,6 +520,55 @@ class SeqmProvider(BaseProvider):
                     raise value
                 outputs[index] = value
         return outputs
+
+    def _with_hessian(self, request: ElectronicStructureRequest) -> ElectronicStructureResult:
+        """A regular evaluation of `request` plus the Hessian of the ground state at its geometry.
+
+        PySEQM's autodiff second derivatives (orbital response included, `scf_backward`; CVX switches
+        to its implicit 'autograd' states), on this provider's surface: for a tracked CASCI the active
+        space of the regular evaluation is pinned (`seqm_parameters(around=...)`), with AVAS if
+        configured.  Hessians are cached per molecule and geometry, so ensemble members starting from
+        the same reference share one calculation.
+        """
+        if request.active_state != 0:
+            raise ElectronicStructureError(
+                "seqm provides the Hessian of the ground state only", retryable=False
+            )
+        _seqm, ElectronicStructure, Molecule, *_ = _imports()
+        plain = dataclasses.replace(
+            request, properties=request.properties - {ElectronicProperties.HESSIAN}
+        )
+        result = self.evaluate_batch([plain])[0]
+        numbers = request.atomic_numbers.tolist()
+        key = bytes(str(numbers), "ascii") + B.to_numpy(request.geometry).round(10).tobytes()
+        if key not in self._hessians:
+            pin = self.excited_method == "casci" and self.state_tracking
+            parameters = self.seqm_parameters(numbers, around=result if pin else None)
+            parameters["hessian"] = True
+            device = request.device
+            order = sorted(range(len(numbers)), key=lambda atom: (-numbers[atom], atom))
+            order_t = torch.tensor(order, dtype=B.INDEX, device=device)
+            molecule = Molecule(
+                self._constants_on(device),
+                parameters,
+                (request.geometry.index_select(0, order_t) / BOHR_PER_ANGSTROM)[None].clone(),
+                torch.tensor([numbers[atom] for atom in order], device=device)[None],
+                charges=self.charge,
+                mult=self.mult_target if self.excited_method == "casci" else 1,
+            )
+            computed = ElectronicStructure(parameters).compute(molecule, hessian=True)
+            if computed.not_converged is not None and bool(torch.any(computed.not_converged)):
+                raise ElectronicStructureError(
+                    "seqm: the Hessian calculation did not converge", retryable=False
+                )
+            sorted_hessian = computed.hessian[0].detach()  # eV/A^2, PySEQM atom order
+            cartesian = (3 * order_t[:, None] + torch.arange(3, device=device)).reshape(-1)
+            hessian = torch.empty_like(sorted_hessian)
+            hessian[cartesian[:, None], cartesian[None, :]] = sorted_hessian
+            hessian = hessian / (HARTREE_EV * BOHR_PER_ANGSTROM**2)
+            self._hessians[key] = 0.5 * (hessian + hessian.T)
+        result.hessian = self._hessians[key].to(device=request.device, dtype=B.REAL)
+        return result.validate(request)
 
     def _evaluate_molecules(
         self, numbers: tuple[int, ...], requests: list[ElectronicStructureRequest]
@@ -756,6 +817,7 @@ class SeqmProvider(BaseProvider):
                         None if densities is None else densities[molecule],
                         None if multiplicity_host is None else multiplicity_host[molecule],
                         converged_host[molecule],
+                        exc,
                         state_overlaps,
                         {"call_seconds": call_seconds, "batch_size": count},
                         new_references[molecule],
@@ -767,6 +829,33 @@ class SeqmProvider(BaseProvider):
             except ElectronicStructureError as molecule_error:
                 outputs.append(molecule_error)
         return outputs
+
+    def _convergence_failure(self, exc_data: dict[str, Any], molecule: int) -> str:
+        """What did not converge for `molecule`.  CVX runs no SCF (C0 comes from the guess Fock
+        matrix): its flag covers the CVX-HF reference optimization and the final CVX states."""
+        if self.excited_method != "cvx":
+            return "seqm SCF did not converge"
+        reasons = []
+        reference = exc_data.get("converged")
+        if reference is not None and not bool(reference[molecule]):
+            reasons.append("the CVX-HF reference (projected orbital optimization) did not converge")
+        states = exc_data.get("states_not_converged")
+        if states is not None and bool(states[molecule].any()):
+            failed = torch.nonzero(states[molecule]).flatten().tolist()
+            reasons.append(f"CVX states {failed} did not converge (final diagonalization)")
+        gap = exc_data.get("initial_orbital_gap")
+        if gap is not None:
+            value = float(gap[molecule])
+            limit = float(self._base_parameters["cvx_info"].get("c0_gap_warning", 0.2))
+            reasons.append(
+                f"guess-Fock HOMO-LUMO gap {value:.3f} eV"
+                + (
+                    f" (below {limit:g} eV: C0, and the CVX result, ill-conditioned)"
+                    if value < limit
+                    else ""
+                )
+            )
+        return "seqm CVX did not converge: " + ("; ".join(reasons) or "no failure flag reported")
 
     def _warm_payload(self, request: ElectronicStructureRequest) -> dict[str, Any] | None:
         """The PySEQM warm start of a request: that of its own previous step or, for a basis
@@ -856,6 +945,7 @@ class SeqmProvider(BaseProvider):
         density: torch.Tensor | None,
         multiplicities: list[float] | None,
         converged: bool,
+        exc_data: dict[str, Any],
         state_overlaps,
         timing: dict[str, Any],
         state_reference: dict[str, Any] | None = None,
@@ -865,7 +955,9 @@ class SeqmProvider(BaseProvider):
     ) -> ElectronicStructureResult:
         nstate = len(request.states)
         if not converged:
-            raise ElectronicStructureError("seqm SCF did not converge", retryable=False)
+            raise ElectronicStructureError(
+                self._convergence_failure(exc_data, molecule), retryable=False
+            )
         if (
             multiplicities is not None
             and any(abs(value - self.mult_target) > 1.0e-6 for value in multiplicities)
@@ -993,9 +1085,14 @@ class SeqmProvider(BaseProvider):
         if state_reference is not None:
             payload["state_reference"] = state_reference
         self._states[identifier] = payload
-        # A basis function without history records how its active space was chosen.
+        # A basis function starting its tracked active space records how it was chosen; without
+        # tracking every call uses the static list and there is nothing to record.
         provider_events = []
-        if active_space is not None and active_space["source"] != "previous":
+        if (
+            self.state_tracking
+            and active_space is not None
+            and active_space["source"] != "previous"
+        ):
             provider_events.append({"kind": "seqm_active_space", **active_space})
         return ElectronicStructureResult(
             energies=energies,

@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 from . import backend as B
-from .config import SimulationConfig, config_from_dict
+from .config import HESSIAN_FROM_PROVIDER, ConfigError, SimulationConfig, config_from_dict
 from .core import MatrixSet, SimulationState, TrajectoryBasisFunction
 from .dynamics.classical import berry_boris_step, verlet_drift, verlet_kick
 from .dynamics.gaussian import pair_centroid
@@ -47,7 +47,17 @@ from .electronic.base import (
     request_on_device,
 )
 from .gauge.berry import GaugeTracker, transform_nacs
-from .geometry import atomic_numbers, masses_and_widths, read_momenta, read_xyz, sample_wigner
+from .geometry import (
+    STATIONARY_GRADIENT,
+    InitialConditionError,
+    atomic_numbers,
+    largest_bond_strain,
+    masses_and_widths,
+    read_hessian,
+    read_momenta,
+    read_xyz,
+    sample_wigner,
+)
 from .io.storage import CheckpointManager, HDF5Writer
 from .spawning import (
     SpawnCandidate,
@@ -453,9 +463,10 @@ class SimulationRunner:
             self.state = self._restore_state()
         else:
             momenta = np.zeros_like(initial_positions)
+            initial_event = None
             if config.initial_condition == "wigner":
-                initial_positions, momenta = sample_wigner(
-                    initial_positions, masses, config.hessian, self.rng, config.temperature
+                initial_positions, momenta, initial_event = self._wigner_initial_condition(
+                    initial_positions, masses
                 )
             elif config.momenta is not None:
                 momenta = read_momenta(config.momenta, len(self.atoms))
@@ -470,6 +481,8 @@ class SimulationRunner:
             self.state = SimulationState(
                 [trajectory], torch.ones(1, dtype=B.COMPLEX, device=self.device)
             )
+            if initial_event is not None:
+                self.state.events.append(initial_event)
         self.electronic_pool: ProcessPoolExecutor | None = None
         if self.electronic_workers > 1:
             self.electronic_pool = ProcessPoolExecutor(
@@ -485,6 +498,112 @@ class SimulationRunner:
             restart=restart,
         )
         self._validate_capabilities()
+
+    def _wigner_initial_condition(
+        self, reference: np.ndarray, masses: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        """Projected Wigner sample around ``reference``, checked for implausible bond distortions."""
+        config = self.config
+        hessian_source: dict[str, Any] = {"hessian": str(config.hessian)}
+        if config.hessian == HESSIAN_FROM_PROVIDER:
+            hessian, hessian_source = self._provider_hessian(reference)
+        else:
+            hessian = read_hessian(config.hessian, config.hessian_units, len(self.atoms))
+            hessian_source["hessian_units"] = config.hessian_units
+        sample = sample_wigner(
+            reference,
+            masses,
+            hessian,
+            self.rng,
+            config.temperature,
+            min_wavenumber=config.wigner_min_wavenumber,
+        )
+        worst = largest_bond_strain(self.atoms, reference, sample.positions)
+        event: dict[str, Any] = {
+            "kind": "initial_condition",
+            "time": 0.0,
+            "method": "wigner",
+            "temperature": config.temperature,
+            "min_wavenumber": config.wigner_min_wavenumber,
+            "sampled_modes": int(sample.wavenumbers.size),
+            "lowest_wavenumbers": [round(float(w), 2) for w in sample.wavenumbers[:5]],
+            "excluded_wavenumbers": [round(float(w), 2) for w in sample.excluded_wavenumbers],
+            "rigid_body_projected": sample.rigid_body_projected,
+            **hessian_source,
+        }
+        if worst is not None:
+            i, j = worst.atoms
+            event["largest_bond_strain"] = {
+                "atoms": [i, j],
+                "reference_angstrom": round(worst.reference_length, 4),
+                "sampled_angstrom": round(worst.length, 4),
+                "strain": round(worst.strain, 4),
+            }
+            limit = config.max_initial_bond_strain
+            if limit is not None and worst.strain > limit:
+                raise InitialConditionError(
+                    f"Wigner initial condition (random_seed {config.random_seed}) changes the "
+                    f"{self.atoms[i]}{i}-{self.atoms[j]}{j} bond from {worst.reference_length:.3f} to "
+                    f"{worst.length:.3f} A ({100 * worst.strain:.0f} %, max_initial_bond_strain "
+                    f"{limit:g}). Check the Hessian (units, atom order, reference geometry) and the "
+                    "lowest sampled modes "
+                    f"{[round(float(w), 1) for w in sample.wavenumbers[:5]]} cm^-1. A very soft mode "
+                    "(a torsion) sampled at high temperature has a large amplitude, and its linear "
+                    "Cartesian displacement stretches bonds; wigner_min_wavenumber leaves such modes "
+                    "at the reference."
+                )
+        return sample.positions, sample.momenta, event
+
+    def _provider_hessian(self, reference: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
+        """The ground-state Hessian (Eh/bohr^2) at ``reference`` from the electronic-structure provider.
+
+        The reference must be a stationary point of state 0 (Wigner sampling expands about a minimum),
+        so the gradient there is checked.  The Hessian is written to ``initial_hessian.txt`` in the
+        run directory, so the initial conditions can be reproduced without the provider.
+        """
+        if not self.provider.capabilities.hessian:
+            raise ConfigError(
+                f"provider {self.config.provider!r} cannot provide Hessians; give `hessian FILE` "
+                "with `hessian_units`"
+            )
+        request = ElectronicStructureRequest(
+            atoms=self.atoms,
+            atomic_numbers=self.atomic_numbers,
+            geometry=B.real(reference, device=self.electronic_device),
+            states=tuple(range(self.config.num_states)),
+            properties=frozenset(
+                {
+                    ElectronicProperties.ENERGIES,
+                    ElectronicProperties.GRADIENTS,
+                    ElectronicProperties.HESSIAN,
+                }
+            ),
+            active_state=0,
+            time=0.0,
+            gradient_states=(0,),
+        )
+        result = self.provider.evaluate(request).validate(request)
+        hessian = B.to_numpy(result.hessian)
+        gradient = float(np.max(np.abs(B.to_numpy(result.gradients[0]))))
+        if gradient > STATIONARY_GRADIENT:
+            raise InitialConditionError(
+                f"the geometry is not a stationary point of state 0 (max |gradient| {gradient:.2e} "
+                f"Eh/bohr > {STATIONARY_GRADIENT:g}); optimize it before requesting the Hessian "
+                "for Wigner sampling"
+            )
+        path = self.run_directory / "initial_hessian.txt"
+        np.savetxt(
+            path,
+            hessian,
+            fmt="%.15e",
+            header="ground-state Hessian (Eh/bohr^2) at the reference geometry, from the provider; "
+            "reuse with `hessian initial_hessian.txt` and `hessian_units hartree/bohr^2`",
+        )
+        return hessian, {
+            "hessian": "provider",
+            "hessian_file": str(path),
+            "reference_max_gradient": gradient,
+        }
 
     def _validate_capabilities(self) -> None:
         if not self.provider.capabilities.energies or not self.provider.capabilities.gradients:

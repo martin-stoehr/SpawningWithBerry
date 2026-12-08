@@ -90,6 +90,14 @@ step are a single batched PySEQM calculation. Select the excited-state method wi
 | `active_space_pi_min_weight` | `0.5` | pi-weight threshold of the `frontier` ranking |
 | `active_space_rotation` | `none` | `avas`: active orbitals are the block rotation best matching the tracked space (differentiable), not canonical MOs |
 
+The seqm provider also supplies the ground-state Hessian (`ElectronicProperties.HESSIAN`,
+used by `hessian provider` for Wigner initial conditions): PySEQM's autodiff second
+derivatives, including the orbital response (CVX switches to its implicit `autograd`
+states). For a tracked CASCI the active space of a regular evaluation at that geometry is
+pinned (`seqm_parameters(around=...)`, with AVAS if configured), so the Hessian belongs to
+the dynamics' surface. Hessians are cached per geometry, so ensemble members starting from
+the same reference share one calculation.
+
 `num_states` counts the ground state. PySEQM keeps cross-call state for a fixed
 batch; aims-berry instead stores each TBF's (and centroid's) detached PySEQM
 wavefunction, state reference, and optional density in its `WavefunctionState`, so
@@ -112,6 +120,11 @@ unique, and the energy is 0.76 eV below the 89.99 deg value. PySEQM warns when t
 below `cvx_info["c0_gap_warning"]` (0.2 eV) and reports it per molecule in
 `exc_data["initial_orbital_gap"]`. A warm start does not help: it reorders and
 re-signs C0, but cannot change the space C0 spans.
+
+CVX runs no SCF (C0 comes from the guess Fock matrix), so a convergence failure names what failed:
+the CVX-HF reference (projected orbital optimization) and/or which CVX states (final
+diagonalization), together with the guess-Fock HOMO-LUMO gap and whether it is below
+`c0_gap_warning`.
 
 ### Active spaces that move with the geometry
 

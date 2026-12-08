@@ -113,7 +113,7 @@ def _validated_config(path: Path):
     masses_and_widths(atoms, config.gaussian_widths, config.nuclear_masses)
     if config.momenta is not None and not config.momenta.is_file():
         raise ConfigError(f"momenta file does not exist: {config.momenta}")
-    if config.hessian is not None and not config.hessian.is_file():
+    if isinstance(config.hessian, Path) and not config.hessian.is_file():  # or `hessian provider`
         raise ConfigError(f"Hessian file does not exist: {config.hessian}")
     return config, atoms, positions
 

@@ -115,6 +115,7 @@ The provider returns atomic-unit arrays with these conventions:
 | Gradients | `(nstate, natom, 3)` | `dE/dR`, not negative forces |
 | NACs | `(nstate, nstate, natom, 3)` | Complex `d[i,j] = <psi_i|grad psi_j>` |
 | State overlaps | `(nstate, nstate)` | Complex `<psi_i(old)|psi_j(new)>` |
+| Hessian (optional) | `(3*natom, 3*natom)` | `d2E/dR2` of the active state, for `hessian provider` |
 
 NACs must be anti-Hermitian in their state indices: `d[i,j] =
 -conj(d[j,i])`. All returned values are checked for shape and finiteness before they

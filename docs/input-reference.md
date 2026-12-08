@@ -6,7 +6,35 @@ repeated. Paths are resolved relative to the input file.
 
 Core controls are `provider`, `geometry`, `geometry_units`, `num_states`,
 `initial_state`, `time_step`, `simulation_time`, `random_seed`, `initial_condition`,
-`momenta`, `hessian`, and `temperature`. Times accept an optional `au` or `fs` suffix.
+`momenta`, `hessian`, `hessian_units`, `temperature`, `wigner_min_wavenumber`, and
+`max_initial_bond_strain`. Times accept
+an optional `au` or `fs` suffix.
+
+`initial_condition wigner` samples the harmonic Wigner distribution at `temperature` (K) around
+`geometry`, which must be a minimum of the ground state, from the Cartesian (not mass-weighted)
+Hessian there. `hessian` supplies it in one of two ways:
+
+- `hessian FILE`: a text matrix or a NumPy `.npy` file, rows and columns x1, y1, z1, x2, ... in the
+  atom order of `geometry`. `hessian_units` is then required and never guessed: `hartree/bohr^2`,
+  `ev/angstrom^2` (PySEQM's native units), or `kcal/mol/angstrom^2`.
+- `hessian provider`: aims-berry asks the electronic-structure provider for the ground-state
+  Hessian at `geometry` (providers that declare the `hessian` capability, e.g. `seqm`: PySEQM's
+  autodiff second derivatives on the same surface as the dynamics). It stops if `geometry` is not
+  stationary (max |gradient| above 1e-3 Eh/bohr) and writes the Hessian it used to
+  `<run_directory>/initial_hessian.txt` (Eh/bohr^2), which `hessian FILE` can reuse. For a molecule, translations and rotations are projected out before the
+Hessian is diagonalized, and only real modes above `wigner_min_wavenumber` (cm^-1, default 1) are
+sampled; positions and momenta stay at the reference along every other mode. Raise it for molecules
+with near-free torsions: a mode of a few cm^-1 at elevated temperature has a large amplitude, and its
+linear Cartesian displacement stretches bonds (trans-azobenzene, OM3/CVX, 423 K: the 7.7 cm^-1 phenyl
+torsion alone stretches C-H bonds by 32 % at one standard deviation; with `wigner_min_wavenumber 10`
+the median largest bond strain falls from 0.29 to 0.15, that of zero-point and thermal C-H motion). (Without the projection, residual rigid-body curvature of a
+numerical Hessian, a few cm^-1, was sampled as a vibration of huge amplitude: a linearized rotation of
+order one radian stretches every bond.) A single particle in a model potential has no rigid-body motion
+to remove, and all three coordinates are sampled. The sample is checked before any dynamics:
+if a bond of the reference geometry changes by more than `max_initial_bond_strain` (relative, default
+0.3; `none` disables the check), the run stops with an error naming the bond, its lengths and the
+lowest sampled modes. The sampled modes, the excluded ones and the largest bond strain are recorded
+as an `initial_condition` event (`events.jsonl`).
 `time_step` is the ordinary nuclear step. `coupling_time_step` is used in an active
 spawning region, and `minimum_nuclear_time_step` is the hard floor for transactional
 energy-gate retries. `min_time_step` is separate: it controls coefficient-only
