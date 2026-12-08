@@ -163,8 +163,8 @@ Seeds are `FIRST:STOP` (STOP exclusive), comma-separated values, or both
   - The run uses `ensemble_cpu_workers + 1` processes and about
     `ensemble_cpu_workers * ensemble_member_threads + ensemble_server_threads` compute
     threads, however many members it has.
-  - The default worker count fills the CPUs this process may use: affinity/cgroup, which
-    honours `taskset` and Slurm bindings.
+  - The default worker count fills the CPUs this process may use (`SLURM_CPUS_PER_TASK`,
+    otherwise the affinity mask), capped at 16. Request more workers explicitly.
   - Explicit values that oversubscribe these CPUs are used but warned about.
 - **What stays the same.** Each member's trajectory, checkpoints, and output are the same
   as for a solo run; failures stay per member.

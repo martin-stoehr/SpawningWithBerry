@@ -444,9 +444,15 @@ class ResourcePlan:
         return [len(range(w, self.members, self.workers)) for w in range(self.workers)]
 
 
+DEFAULT_MAX_WORKERS = 16
+
+
 def available_cpus() -> int:
-    """CPUs this process may run on (affinity / cgroup / Slurm binding aware)."""
+    """CPUs this process may use: a Slurm grant if present, else the affinity mask."""
     import os
+    granted = os.environ.get("SLURM_CPUS_PER_TASK")
+    if granted and granted.isdigit() and int(granted) > 0:
+        return int(granted)
     try:
         return len(os.sched_getaffinity(0))
     except (AttributeError, OSError):  # pragma: no cover - non-Linux
@@ -462,8 +468,9 @@ def plan_resources(
     """Choose worker count and thread pools within the available CPUs.
 
     Explicit values are used as given (an oversubscription is allowed but warned
-    about); defaults keep ``workers * member_threads + server_threads`` within the
-    CPU budget.
+    about).  Defaults keep ``workers * member_threads + server_threads`` within the CPU
+    budget (``SLURM_CPUS_PER_TASK`` or the affinity mask) and use at most
+    ``DEFAULT_MAX_WORKERS`` workers.
     """
     import warnings
     budget = available_cpus()
@@ -472,7 +479,9 @@ def plan_resources(
     if member_threads < 1 or server_threads < 1:
         raise ValueError("thread counts must be positive")
     if cpu_workers is None:
-        cpu_workers = max(1, (budget - server_threads) // member_threads)
+        # Fill the budget, but never beyond DEFAULT_MAX_WORKERS by default: on a shared
+        # node the affinity mask (often every core) says nothing about free cores.
+        cpu_workers = min(DEFAULT_MAX_WORKERS, max(1, (budget - server_threads) // member_threads))
     cpu_workers = max(1, min(int(cpu_workers), members))
     plan = ResourcePlan(cpu_workers, member_threads, server_threads, budget, members)
     if plan.compute_threads > budget:

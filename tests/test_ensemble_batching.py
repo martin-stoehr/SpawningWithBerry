@@ -190,5 +190,12 @@ def test_resource_plan_stays_within_the_cpu_budget(monkeypatch):
     assert (plan.workers, plan.compute_threads) == (3, 8)
     assert sum(plan.members_per_worker) == 40
     assert ensemble.plan_resources(members=2).workers == 2           # never more workers than members
+    monkeypatch.setattr(ensemble, "available_cpus", lambda: 256)
+    assert ensemble.plan_resources(members=100).workers == ensemble.DEFAULT_MAX_WORKERS
+    assert ensemble.plan_resources(members=100, cpu_workers=40).workers == 40
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "6")
+    monkeypatch.undo()
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "6")
+    assert ensemble.available_cpus() == 6
     with pytest.warns(RuntimeWarning):
         ensemble.plan_resources(members=40, cpu_workers=8, member_threads=2)
