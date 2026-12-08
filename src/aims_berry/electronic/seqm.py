@@ -252,8 +252,13 @@ class SeqmProvider(BaseProvider):
     ) -> list[ElectronicStructureResult | ElectronicStructureError]:
         """Evaluate requests in as few PySEQM calls as possible.
 
-        Requests are grouped by molecule (atom sequence) and by whether they need
-        gradients; each group is one batched calculation.  With
+        Requests are grouped by molecule (atom sequence), device, and (for warm-started
+        methods) by whether they carry a warm start; each group is one batched
+        calculation.  TBF requests (with gradients) and centroid requests (without) of
+        the same molecule share one call: it computes the gradients of the union of
+        requested states, and every member reports only its own requested gradients.
+        PySEQM's fixed cost per call (~1 s on a GPU) dominates the extra backward work.
+        With
         ``return_exceptions`` a member's failure is returned in its slot instead of
         aborting the whole batch.
         """
@@ -267,17 +272,16 @@ class SeqmProvider(BaseProvider):
                     f"seqm provides states 0..{self.num_states - 1}; got {request.states}",
                     retryable=False,
                 )
-            wants_gradients = ElectronicProperties.GRADIENTS in request.properties
             # Members with and without warm-start data are separate calls: PySEQM takes
             # one warm start for the whole batch, and borrowing another member's would
             # make results depend on the batch composition.
             warm = self.warm_start and self._warm_payload(request.previous) is not None
             key = (
-                tuple(request.atomic_numbers.tolist()), wants_gradients, str(request.device), warm,
+                tuple(request.atomic_numbers.tolist()), str(request.device), warm,
             )
             groups.setdefault(key, []).append(index)
         outputs: list[Any] = [None] * len(requests)
-        for (numbers, _gradients, _device, _warm), members in groups.items():
+        for (numbers, _device, _warm), members in groups.items():
             group = [requests[index] for index in members]
             for index, value in zip(members, self._evaluate_group(numbers, group)):
                 if isinstance(value, ElectronicStructureError) and not return_exceptions:

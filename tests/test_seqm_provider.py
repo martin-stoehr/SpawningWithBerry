@@ -158,6 +158,19 @@ def test_batch_members_report_only_their_requested_gradients(provider):
     assert torch.allclose(on_s1.gradients[1], alone.gradients[1], atol=1e-9, rtol=0)
 
 
+def test_tbf_and_centroid_requests_share_one_engine_call(provider):
+    tbf = _request(_distorted(seed=12))
+    centroid = _request(_distorted(seed=13), gradients=False)
+    calls = provider.engine_calls
+    mixed = provider.evaluate_batch([tbf, centroid])
+    assert provider.engine_calls == calls + 1
+    assert mixed[1].gradients is None and mixed[1].gradient_mask is None
+    alone = provider.evaluate(centroid)
+    assert torch.allclose(mixed[1].energies, alone.energies, atol=1e-12, rtol=0)
+    assert torch.allclose(mixed[1].nacs.abs(), alone.nacs.abs(), atol=1e-8, rtol=0)
+    assert torch.allclose(mixed[0].gradients, provider.evaluate(tbf).gradients, atol=1e-9, rtol=0)
+
+
 def test_screened_pairs_are_masked(provider):
     request = _request(_distorted(seed=7))
     request = ElectronicStructureRequest(**{
