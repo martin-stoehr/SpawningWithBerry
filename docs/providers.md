@@ -75,7 +75,7 @@ step are a single batched PySEQM calculation. Select the excited-state method wi
 | --- | --- | --- |
 | `method` | `OM3` | semiempirical Hamiltonian |
 | `excited_method` | `electronic_method` | `casci` or `cvx` |
-| `active_mo_indices` | `homo:lumo` | CASCI active orbitals (PySEQM syntax) |
+| `active_mo_indices` | `homo:lumo` | CASCI active orbitals: `homo-x:lumo+y` window or explicit zero-based MO indices |
 | `mult_target` | `1` | CASCI target multiplicity; other roots are rejected |
 | `scf_eps` | `1e-10` | SCF convergence |
 | `scf_converger` | `0 0.2` | PySEQM converger; `0 ALPHA` is damped mixing, `4` the accelerated one |
@@ -84,6 +84,11 @@ step are a single batched PySEQM calculation. Select the excited-state method wi
 | `ci_root_overlap_min` | `0` | minimum same-root overlap with the previous step |
 | `energy_gradient_consistency_tolerance` | `inf` | trapezoidal energy/gradient gate (Eh) |
 | `continuity_policy` | `error` | `error` refines the nuclear step; `record` only logs |
+| `active_space_selection` | `none` | active space of a basis function without history: `none` = `active_mo_indices`, `pi` = selected by pi character at its geometry |
+| `active_space_pi_atoms` | `auto` | zero-based input atoms carrying the pi system; `auto` = heavy atoms with three bonded neighbours |
+| `active_space_pi_ranking` | `weight` | `weight`: strongest pi character (complete pi spaces); `frontier`: pi MOs nearest the Fermi level |
+| `active_space_pi_min_weight` | `0.5` | pi-weight threshold of the `frontier` ranking |
+| `active_space_rotation` | `none` | `avas`: active orbitals are the block rotation best matching the tracked space (differentiable), not canonical MOs |
 
 `num_states` counts the ground state. PySEQM keeps cross-call state for a fixed
 batch; aims-berry instead stores each TBF's (and centroid's) detached PySEQM
@@ -96,3 +101,63 @@ accelerated converger and density warm starts were both observed to settle on a
 higher, metastable RHF branch that later disappears, which appears as a
 simultaneous jump of all state energies and an energy/gradient continuity failure.
 See `examples/ethylene_seqm`.
+
+### Active spaces that move with the geometry
+
+With `state_tracking` each TBF and centroid carries its own PySEQM state reference,
+so its active orbitals are re-selected by maximum overlap with its previous step.
+Only basis functions *without* a history need an explicit choice. The driver passes
+those a `seed` (see `ElectronicStructureRequest`): a spawned child gets its parent's
+wavefunction and a new centroid pair one of its TBFs', and the provider starts them
+on that relative's tracked active space and state labels. A seed is not a history:
+the continuity gates (root overlaps, energy/gradient consistency) do not apply to it.
+
+That leaves the initial TBFs. A static index list describes the intended orbitals
+only at the geometry it was determined at, which breaks whenever the active space is
+not a contiguous frontier block (pi orbitals interleaved with sigma orbitals, as in
+polyenes and protonated Schiff bases). `active_space_selection pi` chooses the space
+at the TBF's own geometry instead: one extra SCF (same reference as the CASCI call)
+gives the canonical MOs, each pi atom gets a local p_perp axis (the normal of its
+three neighbours' plane, well defined however the molecule twists), and the
+`n_occ`/`n_virt` MOs of largest pi population are selected, with `n_occ`/`n_virt`
+taken from `active_mo_indices` (e.g. `homo-2:lumo+2` for a [6,6] space). With
+`active_space_rotation avas` the seed is instead the `n_occ`/`n_virt` rotations of
+largest pi population within the occupied and the virtual block (AVAS proper:
+eigenvectors of the projector onto the p_perp AOs). Away from planarity sigma/pi
+mixing spreads the pi character over many canonical MOs: for a 300 K Wigner sample
+of PSB3 the best six canonical MOs carry 4.55 of the 6 pi populations, the AVAS
+orbitals 5.97. The choice
+is logged as a `seqm_active_space` event (`run/readable/events.jsonl`) with the
+selected indices and their pi weights; every inherited space is logged the same way
+with `source seed`. Selection needs `state_tracking`, hence an RHF reference (it is
+not available with `fomo_kT`), and the s,p orbital layout (no d shells).
+
+A CASCI energy is not invariant to rotations between active and inactive orbitals.
+With canonical MOs as the active orbitals, any near-degeneracy across that boundary
+therefore makes the surface stiff and spiky: the canonical pair rotates rapidly
+with the geometry and the energy follows. For planar PSB3 the highest pi* of the
+[6,6] space lies 0.02 eV from a sigma*, and an out-of-plane wag gives a CASCI S0
+curvature of 25.8 Eh/bohr^2 against 0.05 for RHF (S0 "frequencies" up to
+22000 cm^-1). `active_space_rotation avas` takes the active orbitals instead from
+the rotation of the occupied and of the virtual block that best reproduces the
+tracked reference space (PySEQM's AVAS-like matching, `avas_response`: the forces
+include the motion of the active/inactive boundary). The surface then follows the
+reference smoothly (curvature 0.05 Eh/bohr^2, frequencies as RHF). Gradients and
+NACs agree with finite differences, and because the rotation never mixes occupied
+and virtual orbitals, the reference determinant and electron counts are untouched.
+The reference is expressed in the global Cartesian p-orbital frame and renewed
+every step, so the energy is rotation-invariant only up to the rotation within one
+step.
+
+`SeqmProvider.seqm_parameters(atomic_numbers, around=result)` returns the PySEQM
+settings with `result`'s active space pinned the same way, for preparatory PySEQM
+calculations (optimization, Hessian) on the dynamics' surface.
+
+```text
+electronic_method casci
+charge 1
+provider_option active_mo_indices homo-2:lumo+2     # size of the space: [6,6]
+provider_option active_space_selection pi
+provider_option active_space_pi_atoms 0 1 2 3 4 5   # or auto
+provider_option active_space_rotation avas
+```

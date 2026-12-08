@@ -101,7 +101,7 @@ class SeqmProvider(BaseProvider):
         num_states: int,
         method: str = "OM3",
         excited_method: str = "casci",
-        active_mo_indices: str = "homo:lumo",
+        active_mo_indices: str | list[int] = "homo:lumo",
         mult_target: int = 1,
         scf_eps: float = 1.0e-10,
         scf_converger: Any = None,
@@ -155,6 +155,62 @@ class SeqmProvider(BaseProvider):
             raise ElectronicStructureError(
                 "seqm state_tracking is not supported together with fomo_kT", retryable=False
             )
+        # Active space of a basis function without history (initial TBFs, and children
+        # or centroids without a seed).  ``none``: the static ``active_mo_indices``.
+        # ``pi``: the MOs of strongest pi character at that geometry, as many occupied
+        # and virtual ones as ``active_mo_indices`` holds (see active_space.py).  The
+        # choice enters as a PySEQM state reference, so it needs state tracking; from
+        # there on the tracking carries the space along the trajectory.
+        self.active_space_selection = str(self.options.get("active_space_selection", "none"))
+        self.active_space_selection = self.active_space_selection.lower()
+        if self.active_space_selection not in {"none", "pi"}:
+            raise ElectronicStructureError(
+                "seqm active_space_selection must be 'none' or 'pi'", retryable=False
+            )
+        if self.active_space_selection != "none" and (
+            self.excited_method != "casci" or not self.state_tracking
+        ):
+            raise ElectronicStructureError(
+                "seqm active_space_selection needs CASCI with state_tracking (no fomo_kT)",
+                retryable=False,
+            )
+        pi_atoms = self.options.get("active_space_pi_atoms", "auto")
+        if isinstance(pi_atoms, str):
+            if pi_atoms.lower() != "auto":
+                raise ElectronicStructureError(
+                    "seqm active_space_pi_atoms must be 'auto' or atom indices", retryable=False
+                )
+            self.pi_atoms = None
+        else:
+            values = pi_atoms if isinstance(pi_atoms, (tuple, list)) else (pi_atoms,)
+            self.pi_atoms = tuple(int(atom) for atom in values)
+        self.pi_ranking = str(self.options.get("active_space_pi_ranking", "weight")).lower()
+        if self.pi_ranking not in {"weight", "frontier"}:
+            raise ElectronicStructureError(
+                "seqm active_space_pi_ranking must be 'weight' or 'frontier'", retryable=False
+            )
+        self.pi_min_weight = float(self.options.get("active_space_pi_min_weight", 0.5))
+        # ``avas``: the active orbitals are not canonical MOs but the rotation of the
+        # occupied and of the virtual block that best reproduces the tracked reference
+        # space (PySEQM's AVAS-like matching, differentiable: forces include the motion
+        # of the active/inactive boundary).  Canonical MOs rotate rapidly wherever an
+        # active orbital is nearly degenerate with an inactive one, and a CASCI energy
+        # is not invariant to that rotation, which makes canonical-MO surfaces stiff
+        # and spiky there; the projected space follows the reference smoothly.
+        self.active_space_rotation = str(self.options.get("active_space_rotation", "none"))
+        self.active_space_rotation = self.active_space_rotation.lower()
+        if self.active_space_rotation not in {"none", "avas"}:
+            raise ElectronicStructureError(
+                "seqm active_space_rotation must be 'none' or 'avas'", retryable=False
+            )
+        if self.active_space_rotation == "avas" and (
+            self.excited_method != "casci" or not self.state_tracking
+        ):
+            raise ElectronicStructureError(
+                "seqm active_space_rotation needs CASCI with state_tracking (no fomo_kT)",
+                retryable=False,
+            )
+        self._selection_engines: dict[tuple[int, ...], tuple[dict[str, Any], Any]] = {}
         seqm, ElectronicStructure, *_ = _imports()
         parameters: dict[str, Any] = {
             "method": method,
@@ -240,6 +296,163 @@ class SeqmProvider(BaseProvider):
             _seqm, _es, _molecule, Constants, *_ = _imports()
             self._constants[str(device)] = Constants().to(device)
         return self._constants[str(device)]
+
+    def seqm_parameters(
+        self, atomic_numbers, around: ElectronicStructureResult | None = None
+    ) -> dict[str, Any]:
+        """Copy of the PySEQM ``seqm_parameters`` this provider runs for a molecule.
+
+        For preparatory PySEQM calculations (geometry optimization, Hessian) on the
+        same electronic-structure surface as the dynamics.  With ``around`` (a CASCI
+        result of this provider) the parameters also pin that result's active space
+        as a fixed PySEQM state reference, with this provider's ``active_space_rotation``,
+        so PySEQM reproduces the surface a TBF tracking from that result would see.
+        """
+        parameters = _detach_tree(self._base_parameters)
+        parameters["elements"] = [0, *sorted({int(z) for z in atomic_numbers})]
+        if around is not None:
+            payload = self._previous_payload(around.wavefunction) or {}
+            reference = payload.get("state_reference")
+            if not reference:
+                raise ElectronicStructureError(
+                    "seqm_parameters(around=...) needs a state-tracked CASCI result",
+                    retryable=False,
+                )
+            pinned = {
+                "C_active": reference["C_active"].detach().clone(),
+                "n_active_occupied": int(reference["n_active_occupied"]),
+            }
+            if self.active_space_rotation == "avas":
+                pinned.update(active_space_rotation=True, avas_response=True)
+            parameters["casci_info"]["state_reference"] = [pinned]
+        return parameters
+
+    def _selection_engine(self, atomic_numbers: tuple[int, ...]):
+        """SCF-only engine with the same reference settings as the CASCI engine."""
+        key = tuple(sorted(set(atomic_numbers)))
+        if key not in self._selection_engines:
+            parameters = _detach_tree(
+                {
+                    k: v
+                    for k, v in self._base_parameters.items()
+                    if k not in ("casci_info", "cvx_info")
+                }
+            )
+            parameters.update(elements=[0, *key], scf_backward=0, eig=True)
+            self._selection_engines[key] = (parameters, self._ElectronicStructure(parameters))
+        return self._selection_engines[key]
+
+    def _pi_selection(
+        self,
+        numbers: tuple[int, ...],
+        order: list[int],
+        coordinates: torch.Tensor,
+        species: torch.Tensor,
+        members: list[int],
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Pi active space of each member at its own geometry, as a PySEQM seed reference.
+
+        The SCF is the same reference (method, settings, atomic guess) the CASCI call
+        runs, so its canonical MOs are the CASCI call's and the seed matches exactly.
+        The reference holds only ``C_active``: it drives the active-space matching and
+        leaves the state order to the CI energies.  It is a set of canonical MOs, or,
+        with ``active_space_rotation avas`` and the ``weight`` ranking, the block
+        rotations of largest pi population.
+        """
+        from seqm.cas import parse_active_indices
+
+        from .active_space import (
+            avas_pi_orbitals,
+            bonded_neighbours,
+            default_pi_atoms,
+            pi_axes,
+            pi_target_orbitals,
+            pi_weights,
+            select_pi_space,
+        )
+
+        _seqm, _es, Molecule, *_ = _imports()
+        parameters, engine = self._selection_engine(numbers)
+        batch = Molecule(
+            self._constants_on(coordinates.device),
+            parameters,
+            coordinates[members].clone(),
+            species[members],
+            charges=self.charge,
+            mult=1,
+        )
+        with torch.no_grad():
+            result = engine.compute(batch, forces=False)
+        if result.not_converged is not None and bool(torch.any(result.not_converged)):
+            raise ElectronicStructureError(
+                "seqm SCF for the pi active-space selection did not converge", retryable=False
+            )
+        mo_coefficients = result.mo_coeff.detach()
+        sizes = parse_active_indices(self._base_parameters["casci_info"], batch.nocc)
+        sorted_numbers = [numbers[atom] for atom in order]
+        position = {atom: slot for slot, atom in enumerate(order)}
+        outputs = []
+        for k in range(len(members)):
+            xyz = coordinates[members[k]].detach().cpu().numpy()  # Angstrom, sorted atoms
+            neighbours = bonded_neighbours(sorted_numbers, xyz)
+            if self.pi_atoms is None:
+                pi_sorted = default_pi_atoms(sorted_numbers, neighbours)
+            else:
+                pi_sorted = [position[atom] for atom in self.pi_atoms]
+            if not pi_sorted:
+                raise ElectronicStructureError(
+                    "seqm pi active-space selection found no pi atoms", retryable=False
+                )
+            C = mo_coefficients[k]
+            axes = pi_axes(xyz, neighbours, pi_sorted)
+            nocc = int(batch.nocc[k])
+            n_occupied = int((sizes[k] < nocc).sum())
+            n_virtual = int(sizes.shape[-1]) - n_occupied
+            if self.active_space_rotation == "avas" and self.pi_ranking == "weight":
+                # The tracked space may be any rotation within the blocks, so seed it
+                # with the rotations of largest pi population (AVAS proper) rather
+                # than with the best canonical MOs.
+                orbitals, populations = avas_pi_orbitals(
+                    C.cpu().numpy(),
+                    nocc,
+                    pi_target_orbitals(sorted_numbers, axes, pi_sorted),
+                    n_occupied,
+                    n_virtual,
+                )
+                reference = {
+                    "C_active": torch.as_tensor(orbitals, dtype=C.dtype, device=C.device),
+                    "n_active_occupied": n_occupied,
+                }
+                selection = {
+                    "rule": "pi/avas",
+                    "pi_weights": [round(float(value), 4) for value in populations],
+                    "pi_atoms": sorted(order[slot] for slot in pi_sorted),
+                }
+                outputs.append((reference, selection))
+                continue
+            weights = pi_weights(C.cpu().numpy(), sorted_numbers, axes, pi_sorted)
+            try:
+                active = select_pi_space(
+                    weights,
+                    nocc,
+                    n_occupied,
+                    n_virtual,
+                    ranking=self.pi_ranking,
+                    min_weight=self.pi_min_weight,
+                )
+            except ValueError as exc:
+                raise ElectronicStructureError(
+                    f"seqm pi active-space selection: {exc}", retryable=False
+                ) from exc
+            reference = {"C_active": C[:, active].clone(), "n_active_occupied": n_occupied}
+            selection = {
+                "rule": f"pi/{self.pi_ranking}",
+                "selected_mo_indices": active,
+                "pi_weights": [round(float(weights[i]), 4) for i in active],
+                "pi_atoms": sorted(order[slot] for slot in pi_sorted),
+            }
+            outputs.append((reference, selection))
+        return outputs
 
     # ------------------------------------------------------------- evaluation
 
@@ -356,13 +569,46 @@ class SeqmProvider(BaseProvider):
                 )
 
         references = None
+        sources: list[str] = ["static"] * count
+        selections: list[dict[str, Any] | None] = [None] * count
         if self.state_tracking:
             # Always passed (False = untracked molecule): PySEQM keeps per-call options
             # on the engine, so omitting it would reuse the previous call's references.
-            references = [
-                p["state_reference"] if p is not None and p.get("state_reference") else False
-                for p in previous
-            ]
+            references = []
+            for slot, (payload, request) in enumerate(zip(previous, requests)):
+                if payload is not None and payload.get("state_reference"):
+                    references.append(payload["state_reference"])
+                    sources[slot] = "previous"
+                    continue
+                # No history of its own: start from a relative's tracked space
+                # (spawn parent, or a TBF of a new centroid pair) when there is one.
+                seed = (
+                    None if request.previous is not None else self._previous_payload(request.seed)
+                )
+                if seed is not None and seed.get("state_reference"):
+                    references.append(_detach_tree(seed["state_reference"], device))
+                    sources[slot] = "seed"
+                else:
+                    references.append(False)
+            if self.active_space_selection == "pi":
+                unseeded = [slot for slot, value in enumerate(references) if value is False]
+                if unseeded:
+                    for slot, (reference, selection) in zip(
+                        unseeded,
+                        self._pi_selection(numbers, order, coordinates, species, unseeded),
+                    ):
+                        references[slot] = reference
+                        selections[slot] = selection
+                        sources[slot] = "pi_selection"
+            if self.active_space_rotation == "avas":
+                # Tracked members match their reference space by block rotation
+                # (stored references are left untouched).
+                references = [
+                    value
+                    if value is False
+                    else {**value, "active_space_rotation": True, "avas_response": True}
+                    for value in references
+                ]
             if self.excited_method == "cvx" and not all(references):
                 references = False  # CVX tracks all members or none (and this clears it)
         warm_start = self._stack_warm_start(previous) if self.warm_start else None
@@ -463,6 +709,20 @@ class SeqmProvider(BaseProvider):
             new_references = [_detach_tree(built[molecule]) for molecule in range(count)]
         state_order = exc.get("state_order")
         state_order_host = None if state_order is None else state_order[:, :nstate].tolist()
+        used_active = exc.get("active_mo_indices")
+        used_active_host = (
+            torch.atleast_2d(used_active).tolist() if torch.is_tensor(used_active) else None
+        )
+        active_space = [
+            {
+                "source": sources[molecule],
+                "active_mo_indices": (
+                    None if used_active_host is None else used_active_host[molecule]
+                ),
+                **({} if selections[molecule] is None else {"selection": selections[molecule]}),
+            }
+            for molecule in range(count)
+        ]
 
         # Host copies of everything that drives per-molecule control flow, in one sync.
         energies_host = energies.tolist()
@@ -492,6 +752,7 @@ class SeqmProvider(BaseProvider):
                         new_references[molecule],
                         new_warm[molecule],
                         None if state_order_host is None else state_order_host[molecule],
+                        active_space[molecule],
                     )
                 )
             except ElectronicStructureError as molecule_error:
@@ -587,6 +848,7 @@ class SeqmProvider(BaseProvider):
         state_reference: dict[str, Any] | None = None,
         warm: dict[str, Any] | None = None,
         state_order: list[int] | None = None,
+        active_space: dict[str, Any] | None = None,
     ) -> ElectronicStructureResult:
         nstate = len(request.states)
         if not converged:
@@ -718,6 +980,10 @@ class SeqmProvider(BaseProvider):
         if state_reference is not None:
             payload["state_reference"] = state_reference
         self._states[identifier] = payload
+        # A basis function without history records how its active space was chosen.
+        provider_events = []
+        if active_space is not None and active_space["source"] != "previous":
+            provider_events.append({"kind": "seqm_active_space", **active_space})
         return ElectronicStructureResult(
             energies=energies,
             gradients=gradients,
@@ -736,6 +1002,8 @@ class SeqmProvider(BaseProvider):
                     [] if gradient_mask is None else torch.nonzero(gradient_mask).flatten().tolist()
                 ),
                 "tracked_state_order": state_order,
+                "active_space": active_space,
+                "provider_events": provider_events,
                 "evaluated_nac_pairs": evaluated_pairs,
                 "screened_nac_pairs": screened_pairs,
                 "batch_size": timing["batch_size"],
@@ -774,11 +1042,14 @@ def from_config(config) -> SeqmProvider:
     excited = str(options.get("excited_method", config.electronic_method)).lower()
     if excited not in {"casci", "cvx"}:
         excited = "casci"
+    active = options.get("active_mo_indices", "homo:lumo")
+    # ``homo-x:lumo+y`` window, or explicit (zero-based) MO indices
+    active = [int(i) for i in active] if isinstance(active, (tuple, list)) else str(active)
     return SeqmProvider(
         num_states=config.num_states,
         method=str(options.get("method", "OM3")),
         excited_method=excited,
-        active_mo_indices=str(options.get("active_mo_indices", "homo:lumo")),
+        active_mo_indices=active,
         mult_target=int(options.get("mult_target", 1)),
         scf_eps=float(options.get("scf_eps", 1.0e-10)),
         scf_converger=_converger_option(options.get("scf_converger")),
