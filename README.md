@@ -82,6 +82,8 @@ The [corroboration report](docs/corroboration.md) records the quantitative compa
 with the PySpawn paper and separates published-data reproduction from new dynamics.
 The [ethylene production report](docs/ETHYLENE_PRODUCTION.md) records the numerical
 gates, timestep decision, spawn behavior, and final physical diagnostics.
+Open points, deferred decisions, and possible next steps are collected in
+[open points and future work](docs/future-work.md).
 
 ## Connect an electronic-structure or MLIP engine
 
