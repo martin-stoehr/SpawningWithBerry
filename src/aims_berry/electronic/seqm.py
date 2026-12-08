@@ -12,6 +12,9 @@ trajectory instead: each result carries a :class:`WavefunctionState` whose paylo
 holds that molecule's detached PySEQM wavefunction and SCF density.  The next request
 of the same TBF (or centroid pair) passes it back as ``request.previous``; it seeds
 the SCF and supplies ``<Psi_I(previous)|Psi_J(current)>`` for root-phase continuity.
+A basis function without history (a spawned child, a new centroid pair) instead gets
+``request.seed``, a relative's wavefunction: its state reference (active space, state
+labels) and warm start are reused, but no continuity gate is applied against it.
 
 Units: PySEQM works in eV and Angstrom; results are converted to Hartree and bohr.
 """
@@ -490,7 +493,7 @@ class SeqmProvider(BaseProvider):
             # Members with and without warm-start data are separate calls: PySEQM takes
             # one warm start for the whole batch, and borrowing another molecule's would
             # make results depend on the batch composition.
-            warm = self.warm_start and self._warm_payload(request.previous) is not None
+            warm = self.warm_start and self._warm_payload(request) is not None
             key = (
                 tuple(request.atomic_numbers.tolist()),
                 str(request.device),
@@ -611,7 +614,13 @@ class SeqmProvider(BaseProvider):
                 ]
             if self.excited_method == "cvx" and not all(references):
                 references = False  # CVX tracks all members or none (and this clears it)
-        warm_start = self._stack_warm_start(previous) if self.warm_start else None
+        warm_start = (
+            self._stack_warm_start(
+                [_detach_tree(self._warm_payload(request), device) for request in requests]
+            )
+            if self.warm_start
+            else None
+        )
         result, seqm_batch = self._compute(
             Molecule,
             engine,
@@ -759,14 +768,18 @@ class SeqmProvider(BaseProvider):
                 outputs.append(molecule_error)
         return outputs
 
-    def _warm_payload(self, previous: WavefunctionState | None) -> dict[str, Any] | None:
-        payload = self._previous_payload(previous)
+    def _warm_payload(self, request: ElectronicStructureRequest) -> dict[str, Any] | None:
+        """The PySEQM warm start of a request: that of its own previous step or, for a basis
+        function without history, that of its seed (spawn parent, or a TBF of a new centroid
+        pair), so that it starts from its relative's solution (for CVX: its kappa, followed
+        Hessian modes r and C0) instead of from scratch."""
+        source = request.previous if request.previous is not None else request.seed
+        payload = self._previous_payload(source)
         return None if payload is None else payload.get("warm_start")
 
     @staticmethod
-    def _stack_warm_start(previous: list[dict[str, Any] | None]) -> dict[str, Any] | None:
-        """One PySEQM warm start for a batch whose members all carry their own."""
-        warm = [None if p is None else p.get("warm_start") for p in previous]
+    def _stack_warm_start(warm: list[dict[str, Any] | None]) -> dict[str, Any] | None:
+        """One PySEQM warm start for a batch whose members all carry one."""
         if not warm or any(w is None for w in warm):
             return None
         stacked: dict[str, Any] = {}

@@ -1,5 +1,8 @@
 """PySEQM provider: units, batching, phase continuity, and persistence."""
 
+import dataclasses
+import inspect
+
 import numpy as np
 import pytest
 import torch
@@ -233,3 +236,28 @@ def test_cvx_gradients_warm_starts_and_batches(cvx):
     assert torch.allclose(single.energies, results[5].energies, atol=1e-9, rtol=0)
     cold = cvx.evaluate(_request(displaced[5].geometry, gradients=False))  # no stale references
     assert torch.allclose(cold.energies, results[5].energies, atol=1e-7, rtol=0)
+
+
+def test_a_seeded_cvx_request_starts_from_its_relatives_warm_start(cvx, monkeypatch):
+    """A spawned child (no history, seeded with its parent) is warm-started from the parent's
+    CVX solution, and lands where continuing the parent would."""
+    parent = cvx.evaluate(_request(_distorted(seed=11, scale=0.05)))
+    nearby = _distorted(seed=11, scale=0.05) + 0.002
+    continued = cvx.evaluate(_request(nearby, previous=parent.wavefunction))
+
+    calls = []
+    compute = cvx._compute
+
+    def recording_compute(*args, **kwargs):
+        arguments = inspect.signature(compute).bind(*args, **kwargs).arguments
+        calls.append(arguments.get("warm_start"))
+        return compute(*args, **kwargs)
+
+    monkeypatch.setattr(cvx, "_compute", recording_compute)
+    child = cvx.evaluate(dataclasses.replace(_request(nearby), seed=parent.wavefunction))
+    cold = cvx.evaluate(_request(nearby))
+    seeded_warm_start, cold_warm_start = calls
+    assert seeded_warm_start is not None and cold_warm_start is None
+    assert torch.allclose(child.energies, continued.energies, atol=1e-9, rtol=0)
+    assert child.metadata["ci_root_diagonal_overlaps"] is None  # a seed is not a history
+    assert torch.allclose(child.energies, cold.energies, atol=1e-7, rtol=0)

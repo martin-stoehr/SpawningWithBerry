@@ -102,6 +102,17 @@ higher, metastable RHF branch that later disappears, which appears as a
 simultaneous jump of all state energies and an energy/gradient continuity failure.
 See `examples/ethylene_seqm`.
 
+CVX-HF depends on its starting orbitals `C0` (the eigenvectors of the guess Fock
+matrix): the reference is optimized and projected in C0's frame. Where the guess
+Fock HOMO and LUMO are nearly degenerate, C0 rotates rapidly under small
+distortions and the CVX energy follows. Near 90 deg twisted ethylene, a 0.02 A
+pyramidalization changes E0 by -0.04 eV at a gap of 0.12 eV and by -0.73 eV at
+0.006 eV, against about -0.01 eV from the geometry itself; at exactly 90 deg C0 is not
+unique, and the energy is 0.76 eV below the 89.99 deg value. PySEQM warns when the gap is
+below `cvx_info["c0_gap_warning"]` (0.2 eV) and reports it per molecule in
+`exc_data["initial_orbital_gap"]`. A warm start does not help: it reorders and
+re-signs C0, but cannot change the space C0 spans.
+
 ### Active spaces that move with the geometry
 
 With `state_tracking` each TBF and centroid carries its own PySEQM state reference,
@@ -109,8 +120,10 @@ so its active orbitals are re-selected by maximum overlap with its previous step
 Only basis functions *without* a history need an explicit choice. The driver passes
 those a `seed` (see `ElectronicStructureRequest`): a spawned child gets its parent's
 wavefunction and a new centroid pair one of its TBFs', and the provider starts them
-on that relative's tracked active space and state labels. A seed is not a history:
-the continuity gates (root overlaps, energy/gradient consistency) do not apply to it.
+on that relative's tracked active space and state labels, and from its warm start
+(`warm_start`, on by default for CVX: the reference rotation `kappa`, the followed
+Hessian modes `r`, and `C0`). A seed is not a history: the continuity gates (root
+overlaps, energy/gradient consistency) do not apply to it.
 
 That leaves the initial TBFs. A static index list describes the intended orbitals
 only at the geometry it was determined at, which breaks whenever the active space is
