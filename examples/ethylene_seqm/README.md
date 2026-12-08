@@ -11,12 +11,16 @@ single PySEQM calls on the configured `device`.
 | `aims-cvx.in` | OM3 CVX-NDDO (S0-S2), 400 au |
 | `ethylene_om3_{casci,cvx}.xyz`, `..._hessian.txt` | S0 minimum and Hessian (Eh/bohr^2) of each method, from `make_ground_state_hessian.py` |
 | `make_ground_state_hessian.py` | optimizes S0 with the input's electronic structure and writes the two files above |
+| `pyseqm_run.py` | script interface: one initial condition, PySEQM settings in Python (CVX-NDDO by default) |
+| `pyseqm_run_ensemble.py` | many initial conditions (one per seed) sharing batched PySEQM calls; `--transport processes` on the GPU |
 | `benchmark_batch.py` | PySEQM throughput per batch size (see `docs/specs/seqm-batched-layout.md`) |
 
 ```bash
 aims-berry run examples/ethylene_seqm/aims.in        # CPU
 sed 's/^device cpu/device cuda/' examples/ethylene_seqm/aims.in > aims-gpu.in && aims-berry run aims-gpu.in
 python examples/ethylene_seqm/make_ground_state_hessian.py examples/ethylene_seqm/aims-cvx.in
+python examples/ethylene_seqm/pyseqm_run.py --simulation-time 100      # script interface
+python examples/ethylene_seqm/pyseqm_run_ensemble.py --seeds 87062:87094 --cpu-workers 8
 ```
 
 The electronic-structure settings are deliberately conservative (see
