@@ -108,7 +108,7 @@ def test_serial_transport_matches_threads(tmp_path):
 
 def test_unknown_transport_is_rejected(tmp_path):
     with pytest.raises(NotImplementedError):
-        run_ensemble(member_configs(_base(tmp_path), seeds=[1]), CountingProvider(), transport="processes")
+        run_ensemble(member_configs(_base(tmp_path), seeds=[1]), CountingProvider(), transport="mpi")
 
 
 def test_input_file_and_script_interfaces(tmp_path):
@@ -148,3 +148,47 @@ def test_input_file_and_script_interfaces(tmp_path):
     with pytest.raises(ConfigError):
         (tmp_path / "bad.in").write_text((tmp_path / "aims.in").read_text() + "ensemble_seeds 1,1\n")
         load_config(tmp_path / "bad.in")
+
+
+def test_process_transport_matches_threads_with_bounded_workers(tmp_path):
+    configs = member_configs(_base(tmp_path), seeds=[3, 4, 5, 6, 7], root=tmp_path / "threads")
+    threaded = run_ensemble(configs, CountingProvider(), max_wait=5.0)
+    process_configs = member_configs(_base(tmp_path), seeds=[3, 4, 5, 6, 7], root=tmp_path / "processes")
+    provider = CountingProvider()
+    processed = run_ensemble(
+        process_configs, provider, transport="processes", max_wait=5.0,
+        cpu_workers=2, member_threads=1, server_threads=1,
+    )
+    assert not processed.failed, processed.results
+    assert processed.resources.workers == 2
+    assert processed.resources.members_per_worker == [3, 2]
+    assert processed.resources.compute_threads == 3
+    assert set(processed.member_threads_observed) == {1}
+    assert provider.threads == {"aims-batching-dispatcher"}
+    assert max(processed.members_per_call) == 2        # the server sees one client per worker
+    for a, b in zip(threaded.results, processed.results):
+        assert [t.identifier for t in a.state.trajectories] == [t.identifier for t in b.state.trajectories]
+        assert np.array_equal(B.to_numpy(a.state.amplitudes), B.to_numpy(b.state.amplitudes))
+        assert b.state.amplitudes.device.type == "cpu"
+
+
+def test_process_transport_restart(tmp_path):
+    configs = member_configs(replace(_base(tmp_path), simulation_time=6.0), seeds=[3, 4, 5])
+    first = run_ensemble(configs, CountingProvider(), transport="processes", cpu_workers=2, max_wait=5.0)
+    assert not first.failed, first.results
+    extended = [replace(c, simulation_time=12.0) for c in configs]
+    resumed = run_ensemble(extended, CountingProvider(), transport="processes", cpu_workers=3,
+                           max_wait=5.0, restart=True)
+    assert not resumed.failed, resumed.results
+    assert all(r.state.quantum_time == pytest.approx(12.0) for r in resumed.results)
+
+
+def test_resource_plan_stays_within_the_cpu_budget(monkeypatch):
+    import aims_berry.ensemble as ensemble
+    monkeypatch.setattr(ensemble, "available_cpus", lambda: 8)
+    plan = ensemble.plan_resources(members=40, member_threads=2, server_threads=2)
+    assert (plan.workers, plan.compute_threads) == (3, 8)
+    assert sum(plan.members_per_worker) == 40
+    assert ensemble.plan_resources(members=2).workers == 2           # never more workers than members
+    with pytest.warns(RuntimeWarning):
+        ensemble.plan_resources(members=40, cpu_workers=8, member_threads=2)

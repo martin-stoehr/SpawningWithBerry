@@ -47,10 +47,14 @@ def _parser() -> argparse.ArgumentParser:
              "default: the input's ensemble_seeds",
     )
     ensemble.add_argument(
-        "--transport", choices=("threads", "serial"),
-        help="threads: shared batches across members; serial: independent runs one after "
+        "--transport", choices=("threads", "processes", "serial"),
+        help="threads: shared batches across members in one process; processes: members in "
+             "worker processes, provider in this one; serial: independent runs one after "
              "another; default: the input's ensemble_transport",
     )
+    ensemble.add_argument("--cpu-workers", type=int, help="worker processes (processes transport)")
+    ensemble.add_argument("--member-threads", type=int, help="torch/BLAS threads per worker process")
+    ensemble.add_argument("--server-threads", type=int, help="torch/BLAS threads of the provider process")
     ensemble.add_argument(
         "--max-wait", type=float,
         help="seconds a pending batch waits for members still busy with other work; "
@@ -88,6 +92,11 @@ def _run_ensemble_cli(config, transport, max_wait, restart) -> int:
         engine = "" if outcome.backend_calls is None else f", {outcome.backend_calls} engine calls"
         print(f"{len(sizes)} provider calls{engine}, mean batch {sum(sizes) / len(sizes):.1f}, "
               f"max {max(sizes)}; provider busy {outcome.provider_seconds:.1f} s")
+    if outcome.resources is not None:
+        plan = outcome.resources
+        print(f"{plan.workers} worker processes x {plan.member_threads} threads + provider "
+              f"{plan.server_threads} threads ({plan.compute_threads} of {plan.cpu_budget} CPUs); "
+              f"members per worker {plan.members_per_worker}")
     print(f"wall time {outcome.seconds:.1f} s")
     return 1 if outcome.failed else 0
 
@@ -140,6 +149,12 @@ def main(argv: list[str] | None = None) -> int:
             config = replace(config, ensemble_seeds=parse_seeds(args.seeds))
         if not config.ensemble_seeds:
             parser.error("give --seeds or set ensemble_seeds in the input")
+        overrides = {
+            "ensemble_cpu_workers": args.cpu_workers,
+            "ensemble_member_threads": args.member_threads,
+            "ensemble_server_threads": args.server_threads,
+        }
+        config = replace(config, **{k: v for k, v in overrides.items() if v is not None})
         return _run_ensemble_cli(config, args.transport, args.max_wait, args.restart)
     if args.command == "restart":
         result = restart_from_checkpoint(

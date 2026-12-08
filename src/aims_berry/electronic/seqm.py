@@ -220,7 +220,7 @@ class SeqmProvider(BaseProvider):
         name = metadata.get("wavefunctions")
         if not name:
             return
-        loaded = torch.load(directory / name, map_location=B.get_device(), weights_only=True)
+        loaded = torch.load(directory / name, map_location="cpu", weights_only=True)
         self._states.update(loaded)
 
     # --------------------------------------------------------------- engines
@@ -323,7 +323,11 @@ class SeqmProvider(BaseProvider):
             (bra, ket) for bra in range(nstate) for ket in range(bra + 1, nstate)
         ] if wants_nacs else []
 
-        previous = [self._previous_payload(request.previous) for request in requests]
+        # Stored states may live on another device (restart, electronic_device).
+        previous = [
+            None if payload is None else _detach_tree(payload, device)
+            for payload in (self._previous_payload(request.previous) for request in requests)
+        ]
         density_guess = None
         if self.warm_start_density:
             available = [p["density"] for p in previous if p is not None and "density" in p]

@@ -74,6 +74,8 @@ class SimulationConfig:
     ensemble_transport: Literal["serial", "threads", "processes"] = "threads"
     ensemble_max_wait: float = 1.0
     ensemble_cpu_workers: int | None = None
+    ensemble_member_threads: int | None = None
+    ensemble_server_threads: int | None = None
     classical_energy_tolerance: float | None = None
     classical_energy_numerical_margin: float = 0.0
     norm_tolerance: float = 1.0e-6
@@ -85,6 +87,10 @@ class SimulationConfig:
     electronic_retries: int = 2
     run_directory: Path = Path("run")
     device: str = "cpu"
+    # Device of the electronic-structure provider; None = ``device``.  With
+    # ``device cpu`` and ``electronic_device cuda`` the dynamics' small tensors stay on
+    # the CPU while the provider runs on the GPU.
+    electronic_device: str | None = None
     gaussian_widths: tuple[float, ...] = ()
     nuclear_masses: tuple[float, ...] = ()
     provider_options: tuple[tuple[str, Any], ...] = ()
@@ -153,8 +159,10 @@ class SimulationConfig:
             raise ConfigError("ensemble_transport must be serial, threads, or processes")
         if self.ensemble_max_wait <= 0:
             raise ConfigError("ensemble_max_wait must be positive")
-        if self.ensemble_cpu_workers is not None and self.ensemble_cpu_workers < 1:
-            raise ConfigError("ensemble_cpu_workers must be positive")
+        for name in ("ensemble_cpu_workers", "ensemble_member_threads", "ensemble_server_threads"):
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise ConfigError(f"{name} must be positive")
         if len(set(self.ensemble_seeds)) != len(self.ensemble_seeds):
             raise ConfigError("ensemble_seeds must be distinct")
         if self.tbf_phase not in {"frozen", "lagrangian"}:
@@ -163,11 +171,19 @@ class SimulationConfig:
             raise ConfigError("nuclear_substepping must be global or tbf")
         if self.pair_overlap_threshold < 0 or self.pair_overlap_threshold >= 1:
             raise ConfigError("pair_overlap_threshold must be in [0, 1)")
-        device = str(self.device).lower()
-        if not (device == "cpu" or device == "cuda" or (
-            device.startswith("cuda:") and device[5:].isdigit()
-        )):
-            raise ConfigError("device must be cpu, cuda, or cuda:N")
+        for name in ("device", "electronic_device"):
+            value = getattr(self, name)
+            if value is None and name == "electronic_device":
+                continue
+            device = str(value).lower()
+            if not (device == "cpu" or device == "cuda" or (
+                device.startswith("cuda:") and device[5:].isdigit()
+            )):
+                raise ConfigError(f"{name} must be cpu, cuda, or cuda:N")
+
+    @property
+    def provider_device(self) -> str:
+        return self.electronic_device or self.device
 
     @property
     def nsteps(self) -> int:
@@ -226,6 +242,8 @@ _SCALAR_TYPES: dict[str, type] = {
     "ensemble_transport": str,
     "ensemble_max_wait": float,
     "ensemble_cpu_workers": int,
+    "ensemble_member_threads": int,
+    "ensemble_server_threads": int,
     "classical_energy_tolerance": float,
     "classical_energy_numerical_margin": float,
     "norm_tolerance": float,
@@ -237,6 +255,7 @@ _SCALAR_TYPES: dict[str, type] = {
     "electronic_retries": int,
     "run_directory": Path,
     "device": str,
+    "electronic_device": str,
 }
 _TIME_KEYS = {
     "time_step", "coupling_time_step", "simulation_time", "min_time_step",

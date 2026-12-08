@@ -44,6 +44,7 @@ from .electronic.base import (
     ElectronicStructureResult,
     ProviderCapabilityError,
     WavefunctionState,
+    request_on_device,
 )
 from .geometry import atomic_numbers, masses_and_widths, read_momenta, read_xyz, sample_wigner
 from .gauge.berry import GaugeTracker, transform_nacs
@@ -323,7 +324,6 @@ def _provider_from_config(config: SimulationConfig) -> ElectronicStructureProvid
         return from_config(config)
     if config.provider == "seqm":
         from .electronic.seqm import from_config as seqm_from_config
-        B.set_device(config.device)
         return seqm_from_config(config)
     if config.provider in {"berry", "berry_2d"}:
         from .models import BerryModel2DParallelTransport
@@ -360,6 +360,9 @@ class SimulationRunner:
         self.provider = provider
         self.is_restart = restart
         self.device = B.set_device(config.device)
+        self.electronic_device = torch.device(config.provider_device)
+        if self.electronic_device.type == "cuda" and self.electronic_device.index is None:
+            self.electronic_device = torch.device("cuda", torch.cuda.current_device())
         self.atoms, initial_positions = read_xyz(config.geometry, config.geometry_units)
         self.atomic_numbers = atomic_numbers(self.atoms)
         masses, widths = masses_and_widths(
@@ -538,6 +541,8 @@ class SimulationRunner:
 
     def _dispatch(self, requests: list[ElectronicStructureRequest]) -> list[Any]:
         """Run requests on the provider; failures are returned in place."""
+        if self.electronic_device != self.device:
+            requests = [request_on_device(r, self.electronic_device) for r in requests]
         if self.electronic_pool is not None:
             futures = [self.electronic_pool.submit(_worker_evaluate, r) for r in requests]
             outputs: list[Any] = []

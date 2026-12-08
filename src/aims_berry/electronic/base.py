@@ -218,6 +218,28 @@ class ElectronicStructureError(RuntimeError):
         super().__init__(message)
         self.retryable = retryable
 
+    def __reduce__(self):
+        # Keep keyword state (retryable, refinement flags) across process boundaries.
+        return (_rebuild_error, (type(self), str(self), dict(self.__dict__)))
+
+
+def _rebuild_error(cls, message, state):
+    error = cls.__new__(cls)
+    RuntimeError.__init__(error, message)
+    error.__dict__.update(state)
+    return error
+
+
+def request_on_device(request: "ElectronicStructureRequest", device) -> "ElectronicStructureRequest":
+    """The same request with its tensors on ``device``."""
+    device = torch.device(device)
+    if isinstance(request.geometry, torch.Tensor) and request.geometry.device == device:
+        return request
+    return dataclasses.replace(
+        request, geometry=B.real(request.geometry, device=device),
+        atomic_numbers=B.index(request.atomic_numbers, device=device),
+    )
+
 
 class ProviderCapabilityError(ElectronicStructureError):
     pass

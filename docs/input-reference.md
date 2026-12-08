@@ -48,6 +48,9 @@ rollback or replay commit, so it never exposes provisional replay frames. Set
 `write_readable false` only when the additional filesystem writes are unwanted.
 Every tabular CSV has a matching space-delimited `.dat` file with a `#` header;
 whitespace-containing text fields are quoted.
+`electronic_device` (default: `device`) is where the electronic-structure provider
+runs; with `device cpu` and `electronic_device cuda` the dynamics' small tensors stay on
+the CPU and only requests and results cross to the GPU.
 `device` selects where all dynamical tensors live: `cpu` (default), `cuda`, or
 `cuda:N`. Everything is `float64`/`complex128` torch tensors on that device;
 checkpoints and histories store host arrays only, so `aims-berry restart CHECKPOINT
@@ -150,8 +153,19 @@ Seeds are `FIRST:STOP` (STOP exclusive), comma-separated values, or both
   - `threads` (default) runs every member in its own thread. One dispatcher sends all
     pending requests to the provider as one batch once every running member waits for
     electronic structure, or after `ensemble_max_wait` seconds (default 1.0).
-  - `processes` is reserved for the process transport (`docs/specs/ensemble-transport.md`);
-    `ensemble_cpu_workers` will cap its number of worker processes.
+  - `processes` runs the members as threads inside `ensemble_cpu_workers` worker
+    processes on the CPU. The provider runs in the main process on `electronic_device`
+    (set `device cpu` and `electronic_device cuda`); only the main process initializes
+    CUDA. Members' Python work then runs in parallel across workers.
+- **Resource limits** for `processes`:
+  - `ensemble_member_threads` limits torch/BLAS threads per worker, and
+    `ensemble_server_threads` those of the provider process (both default 1).
+  - The run uses `ensemble_cpu_workers + 1` processes and about
+    `ensemble_cpu_workers * ensemble_member_threads + ensemble_server_threads` compute
+    threads, however many members it has.
+  - The default worker count fills the CPUs this process may use: affinity/cgroup, which
+    honours `taskset` and Slurm bindings.
+  - Explicit values that oversubscribe these CPUs are used but warned about.
 - **What stays the same.** Each member's trajectory, checkpoints, and output are the same
   as for a solo run; failures stay per member.
 
@@ -159,6 +173,7 @@ Seeds are `FIRST:STOP` (STOP exclusive), comma-separated values, or both
 aims-berry run aims.in                                  # runs the ensemble of the input
 aims-berry ensemble aims.in --seeds 87062:87070 --transport serial --max-wait 2
 aims-berry ensemble aims.in --restart                   # resume every member's checkpoint
+aims-berry ensemble aims.in --transport processes --cpu-workers 8 --member-threads 1 --server-threads 4
 ```
 
 ```python

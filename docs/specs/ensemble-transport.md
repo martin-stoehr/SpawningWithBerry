@@ -1,6 +1,6 @@
 # Spec: process transport for batched ensembles (option C)
 
-Status: plan · 2026-12-07 · builds on `aims_berry/ensemble.py` (thread transport, option A)
+Status: implemented (steps 1–4; `eager` dispatch, step 5, still open) · 2026-12-07 · `aims_berry/ensemble.py`
 
 ## 1. Why
 

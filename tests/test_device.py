@@ -80,3 +80,13 @@ def test_restart_on_another_device_matches_uninterrupted_run(tmp_path, first, se
         atol=1e-12,
     )
     B.set_device("cpu")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_cpu_dynamics_with_gpu_electronic_structure(tmp_path):
+    config = _config(tmp_path, "cpu")
+    reference = run(config, _provider())
+    split = run(replace(config, electronic_device="cuda", run_directory=tmp_path / "split"), _provider())
+    assert split.state.amplitudes.device.type == "cpu"
+    assert np.allclose(B.to_numpy(split.state.amplitudes), B.to_numpy(reference.state.amplitudes), atol=1e-12)
+    B.set_device("cpu")
