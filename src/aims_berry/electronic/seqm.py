@@ -185,6 +185,7 @@ class SeqmProvider(BaseProvider):
         self._constants: dict[str, Any] = {}
         self._states: dict[str, dict[str, Any]] = {}
         self._checkpoint_references: frozenset[str] | None = None
+        self.engine_calls = 0  # PySEQM compute calls (diagnostics)
 
     # ------------------------------------------------------------------ state
 
@@ -470,6 +471,7 @@ class SeqmProvider(BaseProvider):
         self, Molecule, engine, parameters, coordinates, species, states, nac_pairs, guess,
         references=None, warm_start=None,
     ):
+        self.engine_calls += 1
         constants = self._constants_on(coordinates.device)
         molecule = Molecule(
             constants, parameters, coordinates.clone(), species, charges=self.charge,

@@ -85,8 +85,9 @@ def _run_ensemble_cli(config, transport, max_wait, restart) -> int:
         print(seed, f"FAILED: {value}" if isinstance(value, BaseException) else value.history)
     if outcome.batch_sizes:
         sizes = outcome.batch_sizes
-        print(f"{len(sizes)} provider calls, mean batch {sum(sizes) / len(sizes):.1f}, "
-              f"max {max(sizes)}")
+        engine = "" if outcome.backend_calls is None else f", {outcome.backend_calls} engine calls"
+        print(f"{len(sizes)} provider calls{engine}, mean batch {sum(sizes) / len(sizes):.1f}, "
+              f"max {max(sizes)}; provider busy {outcome.provider_seconds:.1f} s")
     print(f"wall time {outcome.seconds:.1f} s")
     return 1 if outcome.failed else 0
 

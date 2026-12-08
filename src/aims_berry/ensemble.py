@@ -59,6 +59,7 @@ class BatchingDispatcher:
         self._closed = False
         self.batch_sizes: list[int] = []         # requests per provider call (diagnostics)
         self.waiting_members: list[int] = []     # members included per call
+        self.busy_seconds = 0.0                  # time spent inside the provider
         self._thread = threading.Thread(target=self._run, name="aims-batching-dispatcher", daemon=True)
         self._thread.start()
 
@@ -122,6 +123,13 @@ class BatchingDispatcher:
             self._evaluate(batch)
 
     def _evaluate(self, batch: list[_Submission]) -> None:
+        started = time.perf_counter()
+        try:
+            self._evaluate_batch_of(batch)
+        finally:
+            self.busy_seconds += time.perf_counter() - started
+
+    def _evaluate_batch_of(self, batch: list[_Submission]) -> None:
         requests = [request for submission in batch for request in submission.requests]
         self.batch_sizes.append(len(requests))
         self.waiting_members.append(len({submission.member for submission in batch}))
@@ -249,6 +257,8 @@ class EnsembleResult:
     batch_sizes: tuple[int, ...]
     members_per_call: tuple[int, ...]
     seconds: float
+    provider_seconds: float = 0.0         # wall time the shared provider was busy
+    backend_calls: int | None = None      # underlying engine calls (seqm), if reported
 
     @property
     def failed(self) -> list[int]:
@@ -383,4 +393,6 @@ def run_ensemble(
         batch_sizes=tuple(dispatcher.batch_sizes),
         members_per_call=tuple(dispatcher.waiting_members),
         seconds=time.perf_counter() - started,
+        provider_seconds=dispatcher.busy_seconds,
+        backend_calls=getattr(provider, "engine_calls", None),
     )
