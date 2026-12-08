@@ -35,6 +35,23 @@ def _parser() -> argparse.ArgumentParser:
         "--device",
         help="continue on this device (cpu, cuda, cuda:N) instead of the original one",
     )
+    ensemble = commands.add_parser(
+        "ensemble", help="run several initial conditions with shared batched electronic structure"
+    )
+    ensemble.add_argument("input", type=Path)
+    ensemble.add_argument(
+        "--seeds", required=True,
+        help="initial-condition seeds: FIRST:STOP (STOP exclusive) or a comma-separated list",
+    )
+    ensemble.add_argument(
+        "--transport", choices=("threads", "serial"), default="threads",
+        help="threads: shared batches across members; serial: independent runs one after another",
+    )
+    ensemble.add_argument(
+        "--max-wait", type=float, default=1.0,
+        help="seconds a pending batch waits for members still busy with other work",
+    )
+    ensemble.add_argument("--restart", action="store_true", help="resume every member's checkpoint")
     analyze = commands.add_parser("analyze", help="export observables and plots")
     analyze.add_argument("history", type=Path, help="simulation.h5 or its run directory")
     analyze.add_argument("--input", type=Path, help="input file defining observable records")
@@ -96,6 +113,26 @@ def main(argv: list[str] | None = None) -> int:
         result = run(config)
         print(result.history)
         return 0
+    if args.command == "ensemble":
+        from .ensemble import member_configs, run_ensemble
+        config, _, _ = _validated_config(args.input)
+        if ":" in args.seeds:
+            first, stop = (int(value) for value in args.seeds.split(":"))
+            seeds = list(range(first, stop))
+        else:
+            seeds = [int(value) for value in args.seeds.split(",") if value]
+        outcome = run_ensemble(
+            member_configs(config, seeds), transport=args.transport,
+            max_wait=args.max_wait, restart=args.restart,
+        )
+        for seed, value in zip(seeds, outcome.results):
+            print(seed, f"FAILED: {value}" if isinstance(value, BaseException) else value.history)
+        if outcome.batch_sizes:
+            sizes = outcome.batch_sizes
+            print(f"{len(sizes)} provider calls, mean batch {sum(sizes) / len(sizes):.1f}, "
+                  f"max {max(sizes)}")
+        print(f"wall time {outcome.seconds:.1f} s")
+        return 1 if outcome.failed else 0
     if args.command == "restart":
         result = restart_from_checkpoint(
             args.checkpoint,
