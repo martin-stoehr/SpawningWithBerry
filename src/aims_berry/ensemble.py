@@ -18,6 +18,7 @@ process-based transport that removes that limit.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import threading
 import time
@@ -51,16 +52,18 @@ class BatchingDispatcher:
             raise ValueError("max_wait must be positive")
         self.provider = provider
         self.max_wait = float(max_wait)
-        self.lock = threading.RLock()            # guards the provider and its state
+        self.lock = threading.RLock()  # guards the provider and its state
         self._condition = threading.Condition()
         self._pending: list[_Submission] = []
         self._oldest: float | None = None
         self._active: set[int] = set()
         self._closed = False
-        self.batch_sizes: list[int] = []         # requests per provider call (diagnostics)
-        self.waiting_members: list[int] = []     # members included per call
-        self.busy_seconds = 0.0                  # time spent inside the provider
-        self._thread = threading.Thread(target=self._run, name="aims-batching-dispatcher", daemon=True)
+        self.requests_per_call: list[int] = []  # requests per provider call (diagnostics)
+        self.members_per_dispatch: list[int] = []  # members included per call
+        self.busy_seconds = 0.0  # time spent inside the provider
+        self._thread = threading.Thread(
+            target=self._run, name="aims-batching-dispatcher", daemon=True
+        )
         self._thread.start()
 
     # -------------------------------------------------------------- membership
@@ -131,8 +134,8 @@ class BatchingDispatcher:
 
     def _evaluate_batch_of(self, batch: list[_Submission]) -> None:
         requests = [request for submission in batch for request in submission.requests]
-        self.batch_sizes.append(len(requests))
-        self.waiting_members.append(len({submission.member for submission in batch}))
+        self.requests_per_call.append(len(requests))
+        self.members_per_dispatch.append(len({submission.member for submission in batch}))
         try:
             with self.lock:
                 outputs = _evaluate_batch(self.provider, requests)
@@ -143,7 +146,7 @@ class BatchingDispatcher:
                 try:
                     with self.lock:
                         submission.outputs = _evaluate_batch(self.provider, submission.requests)
-                except BaseException as exc:  # noqa: BLE001 - forwarded to the member
+                except BaseException as exc:
                     submission.error = exc
                 submission.done.set()
             return
@@ -176,7 +179,9 @@ class MemberProvider:
     own, and loading a member's checkpoint adds to (never replaces) the others'.
     """
 
-    def __init__(self, dispatcher: BatchingDispatcher, member: int, *, register: bool = True) -> None:
+    def __init__(
+        self, dispatcher: BatchingDispatcher, member: int, *, register: bool = True
+    ) -> None:
         self.dispatcher = dispatcher
         self.member = member
         self.references: frozenset[str] | None = None
@@ -255,18 +260,20 @@ _MEMBERS: dict[int, list[MemberProvider]] = {}
 
 @dataclasses.dataclass(frozen=True)
 class EnsembleResult:
-    results: tuple[Any, ...]              # SimulationResult or the exception of a member
-    batch_sizes: tuple[int, ...]
+    results: tuple[Any, ...]  # SimulationResult or the exception of a member
+    requests_per_call: tuple[int, ...]
     members_per_call: tuple[int, ...]
     seconds: float
-    provider_seconds: float = 0.0         # wall time the shared provider was busy
-    backend_calls: int | None = None      # underlying engine calls (seqm), if reported
-    resources: Any = None                 # ResourcePlan of the process transport
+    electronic_structure_seconds: float = 0.0  # wall time the shared provider was busy
+    engine_calls: int | None = None  # underlying engine calls (seqm), if reported
+    resources: Any = None  # ResourcePlan of the process transport
     member_threads_observed: tuple[int, ...] = ()
 
     @property
     def failed(self) -> list[int]:
-        return [index for index, value in enumerate(self.results) if isinstance(value, BaseException)]
+        return [
+            index for index, value in enumerate(self.results) if isinstance(value, BaseException)
+        ]
 
 
 def member_configs(
@@ -278,6 +285,15 @@ def member_configs(
         dataclasses.replace(base, random_seed=int(seed), run_directory=root / f"seed-{int(seed)}")
         for seed in seeds
     ]
+
+
+def resolve_transport(transport: str, configs: Sequence[SimulationConfig]) -> str:
+    """``auto``: worker processes when the electronic structure runs on a GPU (there
+    the members' Python work is the next limit), one process with threads otherwise."""
+    if transport != "auto":
+        return transport
+    on_gpu = any(str(config.provider_device).startswith("cuda") for config in configs)
+    return "processes" if on_gpu else "threads"
 
 
 def ensemble_from_config(config: SimulationConfig) -> list[SimulationConfig]:
@@ -334,13 +350,13 @@ def run_ensemble(
         cpu_workers = cpu_workers or template.ensemble_cpu_workers
         member_threads = member_threads or template.ensemble_member_threads
         server_threads = server_threads or template.ensemble_server_threads
-    transport = transport or "threads"
+    configs = list(configs)
+    transport = resolve_transport(transport or "auto", configs)
     max_wait = 1.0 if max_wait is None else max_wait
     if transport not in {"serial", "threads", "processes"}:
         raise NotImplementedError(
             f"ensemble transport {transport!r} is not implemented; see docs/specs/ensemble-transport.md"
         )
-    configs = list(configs)
     if not configs:
         raise ValueError("an ensemble needs at least one member")
     devices = {config.device for config in configs}
@@ -357,7 +373,10 @@ def run_ensemble(
 
     if transport == "processes":
         return _run_processes(
-            configs, provider, max_wait=max_wait, restart=restart,
+            configs,
+            provider,
+            max_wait=max_wait,
+            restart=restart,
             resources=plan_resources(len(configs), cpu_workers, member_threads, server_threads),
         )
 
@@ -369,7 +388,7 @@ def run_ensemble(
             try:
                 runner = SimulationRunner(config, provider, restart=restart)
                 results.append(runner.propagate())
-            except BaseException as exc:  # noqa: BLE001 - reported per member
+            except BaseException as exc:
                 results.append(exc)
             finally:
                 if runner is not None:
@@ -385,7 +404,7 @@ def run_ensemble(
         try:
             runner = SimulationRunner(configs[member], proxies[member], restart=restart)
             results[member] = runner.propagate()
-        except BaseException as exc:  # noqa: BLE001 - reported per member
+        except BaseException as exc:
             results[member] = exc
         finally:
             if runner is not None:
@@ -407,11 +426,11 @@ def run_ensemble(
         _MEMBERS.pop(id(dispatcher), None)
     return EnsembleResult(
         results=tuple(results),
-        batch_sizes=tuple(dispatcher.batch_sizes),
-        members_per_call=tuple(dispatcher.waiting_members),
+        requests_per_call=tuple(dispatcher.requests_per_call),
+        members_per_call=tuple(dispatcher.members_per_dispatch),
         seconds=time.perf_counter() - started,
-        provider_seconds=dispatcher.busy_seconds,
-        backend_calls=getattr(provider, "engine_calls", None),
+        electronic_structure_seconds=dispatcher.busy_seconds,
+        engine_calls=getattr(provider, "engine_calls", None),
     )
 
 
@@ -450,6 +469,7 @@ DEFAULT_MAX_WORKERS = 16
 def available_cpus() -> int:
     """CPUs this process may use: a Slurm grant if present, else the affinity mask."""
     import os
+
     granted = os.environ.get("SLURM_CPUS_PER_TASK")
     if granted and granted.isdigit() and int(granted) > 0:
         return int(granted)
@@ -473,6 +493,7 @@ def plan_resources(
     ``DEFAULT_MAX_WORKERS`` workers.
     """
     import warnings
+
     budget = available_cpus()
     member_threads = int(member_threads or 1)
     server_threads = int(server_threads or 1)
@@ -487,7 +508,8 @@ def plan_resources(
     if plan.compute_threads > budget:
         warnings.warn(
             f"ensemble uses {plan.compute_threads} compute threads on {budget} available CPUs",
-            RuntimeWarning, stacklevel=3,
+            RuntimeWarning,
+            stacklevel=3,
         )
     return plan
 
@@ -496,17 +518,20 @@ def _send(pipe, message) -> None:
     """Plain pickle: torch's multiprocessing reductions would share tensors through
     file descriptors that must outlive the sender; messages here are kilobytes."""
     import pickle
+
     pipe.send_bytes(pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL))
 
 
 def _receive(pipe):
     import pickle
+
     return pickle.loads(pipe.recv_bytes())
 
 
 def _host(value: Any) -> Any:
     """Copy of a result tree with every tensor on the host (safe to pickle)."""
     import torch
+
     if torch.is_tensor(value):
         return value.detach().cpu()
     if isinstance(value, dict):
@@ -525,6 +550,7 @@ def _for_transfer(output: Any, provider: Any) -> Any:
     if not isinstance(output, ElectronicStructureResult):
         return output
     from .electronic.base import WavefunctionState
+
     result = dataclasses.replace(output, metadata=_host(output.metadata))
     result.to("cpu")
     states = getattr(provider, "_states", None)
@@ -536,7 +562,7 @@ def _for_transfer(output: Any, provider: Any) -> Any:
     return result
 
 
-class _RemoteBackend:
+class _ServerChannel:
     """A worker's handle on the server provider (one RPC connection, one lock)."""
 
     def __init__(self, pipe, capabilities) -> None:
@@ -561,11 +587,11 @@ class _RemoteBackend:
         return outputs
 
 
-class _RemoteMemberProvider(MemberProvider):
+class _WorkerMemberProvider(MemberProvider):
     """Member proxy inside a worker: evaluation via the worker's dispatcher (which
     forwards to the server), state operations directly to the server."""
 
-    def __init__(self, dispatcher, member, state: _RemoteBackend) -> None:
+    def __init__(self, dispatcher, member, state: _ServerChannel) -> None:
         super().__init__(dispatcher, member)
         self.state = state
 
@@ -582,24 +608,34 @@ class _RemoteMemberProvider(MemberProvider):
         self.state.call("load_state", self.member, Path(directory), metadata)
 
 
-def _worker_main(worker, members, configs, evaluate_end, state_end, results_queue,
-                 capabilities, max_wait, member_threads, restart) -> None:
+def _worker_main(
+    worker,
+    members,
+    configs,
+    evaluate_end,
+    state_end,
+    results_queue,
+    capabilities,
+    max_wait,
+    member_threads,
+    restart,
+) -> None:
     """Entry point of a CPU worker process (spawned; never initializes CUDA)."""
     import os
+
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ[name] = str(member_threads)
     import torch
+
     torch.set_num_threads(member_threads)
-    try:
+    with contextlib.suppress(RuntimeError):  # already initialized
         torch.set_num_interop_threads(member_threads)
-    except RuntimeError:  # already initialized
-        pass
     from .simulation import SimulationRunner
 
-    remote = _RemoteBackend(evaluate_end, capabilities)
-    state = _RemoteBackend(state_end, capabilities)
+    remote = _ServerChannel(evaluate_end, capabilities)
+    state = _ServerChannel(state_end, capabilities)
     dispatcher = BatchingDispatcher(remote, max_wait=max_wait)
-    proxies = {member: _RemoteMemberProvider(dispatcher, member, state) for member in members}
+    proxies = {member: _WorkerMemberProvider(dispatcher, member, state) for member in members}
     outcome: dict[int, Any] = {}
 
     def work(member: int, config: SimulationConfig) -> None:
@@ -608,7 +644,7 @@ def _worker_main(worker, members, configs, evaluate_end, state_end, results_queu
             runner = SimulationRunner(config, proxies[member], restart=restart)
             runner.electronic_device = runner.device  # the server moves requests itself
             outcome[member] = runner.propagate()
-        except BaseException as exc:  # noqa: BLE001 - reported per member
+        except BaseException as exc:
             outcome[member] = exc
         finally:
             if runner is not None:
@@ -627,17 +663,21 @@ def _worker_main(worker, members, configs, evaluate_end, state_end, results_queu
     with remote.lock:
         _send(evaluate_end, ("retire",))
     import pickle
+
     for member, value in outcome.items():
         try:
             payload = pickle.dumps((member, value, torch.get_num_threads()))
         except Exception as exc:  # unpicklable result: report it instead of losing it
-            payload = pickle.dumps((member, RuntimeError(f"member result not transferable: {exc}"), 0))
+            payload = pickle.dumps(
+                (member, RuntimeError(f"member result not transferable: {exc}"), 0)
+            )
         results_queue.put(payload)
     results_queue.put(pickle.dumps(("done", worker, None)))
 
 
-def _serve_evaluations(connection, worker, dispatcher, device, provider) -> None:
+def _serve_electronic_structure(connection, worker, dispatcher, device, provider) -> None:
     from .electronic.base import request_on_device
+
     try:
         while True:
             message = _receive(connection)
@@ -647,7 +687,7 @@ def _serve_evaluations(connection, worker, dispatcher, device, provider) -> None
                 requests = [request_on_device(r, device) for r in message[1]]
                 outputs = dispatcher.submit(worker, requests)
                 _send(connection, ("ok", [_for_transfer(o, provider) for o in outputs]))
-            except BaseException as exc:  # noqa: BLE001 - forwarded to the worker
+            except BaseException as exc:
                 _send(connection, ("error", exc))
     except (EOFError, OSError):
         return
@@ -655,7 +695,7 @@ def _serve_evaluations(connection, worker, dispatcher, device, provider) -> None
         dispatcher.retire(worker)
 
 
-def _serve_state(connection, proxies: dict[int, MemberProvider]) -> None:
+def _serve_wavefunction_store(connection, proxies: dict[int, MemberProvider]) -> None:
     try:
         while True:
             message = _receive(connection)
@@ -671,30 +711,39 @@ def _serve_state(connection, proxies: dict[int, MemberProvider]) -> None:
                 else:
                     raise ValueError(f"unknown state operation {operation!r}")
                 _send(connection, ("ok", value))
-            except BaseException as exc:  # noqa: BLE001
+            except BaseException as exc:
                 _send(connection, ("error", exc))
     except (EOFError, OSError):
         return
 
 
-def _run_processes(configs, provider, *, max_wait, restart, resources: ResourcePlan) -> EnsembleResult:
+def _run_processes(
+    configs, provider, *, max_wait, restart, resources: ResourcePlan
+) -> EnsembleResult:
     import multiprocessing as mp
     import queue
+
     import torch
+
     from . import backend as B
 
     devices = {config.provider_device for config in configs}
     if len(devices) != 1:
-        raise ValueError(f"ensemble members must share one electronic_device, got {sorted(devices)}")
+        raise ValueError(
+            f"ensemble members must share one electronic_device, got {sorted(devices)}"
+        )
     device = torch.device(devices.pop())
     if device.type == "cuda" and device.index is None:
         device = torch.device("cuda", torch.cuda.current_device())
     member_device = torch.device(configs[0].device)
     if member_device.type == "cuda":
         import warnings
+
         warnings.warn(
             "process-transport members on a CUDA device create one CUDA context per worker; "
-            "use 'device cpu' with 'electronic_device cuda'", RuntimeWarning, stacklevel=3,
+            "use 'device cpu' with 'electronic_device cuda'",
+            RuntimeWarning,
+            stacklevel=3,
         )
     previous_threads = torch.get_num_threads()
     torch.set_num_threads(resources.server_threads)
@@ -713,17 +762,28 @@ def _run_processes(configs, provider, *, max_wait, restart, resources: ResourceP
         evaluate_server, evaluate_worker = context.Pipe()
         state_server, state_worker = context.Pipe()
         process = context.Process(
-            target=_worker_main, name=f"aims-worker-{worker}",
-            args=(worker, members, [configs[m] for m in members], evaluate_worker, state_worker,
-                  results_queue, provider.capabilities, max_wait, resources.member_threads, restart),
+            target=_worker_main,
+            name=f"aims-worker-{worker}",
+            args=(
+                worker,
+                members,
+                [configs[m] for m in members],
+                evaluate_worker,
+                state_worker,
+                results_queue,
+                provider.capabilities,
+                max_wait,
+                resources.member_threads,
+                restart,
+            ),
         )
         dispatcher.register(worker)
         process.start()
         evaluate_worker.close()
         state_worker.close()
         for target, args in (
-            (_serve_evaluations, (evaluate_server, worker, dispatcher, device, provider)),
-            (_serve_state, (state_server, state_proxies)),
+            (_serve_electronic_structure, (evaluate_server, worker, dispatcher, device, provider)),
+            (_serve_wavefunction_store, (state_server, state_proxies)),
         ):
             thread = threading.Thread(target=target, args=args, daemon=True)
             thread.start()
@@ -737,6 +797,7 @@ def _run_processes(configs, provider, *, max_wait, restart, resources: ResourceP
         while finished < len(workers):
             try:
                 import pickle
+
                 key, value, extra = pickle.loads(results_queue.get(timeout=5.0))
             except queue.Empty:  # check for crashed workers
                 if all(not process.is_alive() for process in workers):
@@ -760,11 +821,11 @@ def _run_processes(configs, provider, *, max_wait, restart, resources: ResourceP
             )
     return EnsembleResult(
         results=tuple(results),
-        batch_sizes=tuple(dispatcher.batch_sizes),
-        members_per_call=tuple(dispatcher.waiting_members),
+        requests_per_call=tuple(dispatcher.requests_per_call),
+        members_per_call=tuple(dispatcher.members_per_dispatch),
         seconds=time.perf_counter() - started,
-        provider_seconds=dispatcher.busy_seconds,
-        backend_calls=getattr(provider, "engine_calls", None),
+        electronic_structure_seconds=dispatcher.busy_seconds,
+        engine_calls=getattr(provider, "engine_calls", None),
         resources=resources,
         member_threads_observed=tuple(threads_used.get(m, 0) for m in range(len(configs))),
     )

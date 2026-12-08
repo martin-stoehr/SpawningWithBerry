@@ -56,15 +56,13 @@ class PySpawnTestCone(BaseProvider):
             raise ValueError("PySpawn test cone is singular at the origin")
         theta = 0.5 * math.atan2(y, x)
 
-        all_energies = np.asarray((radius * radius - 2.0 * radius,
-                                   radius * radius + 2.0 * radius))
+        all_energies = np.asarray((radius * radius - 2.0 * radius, radius * radius + 2.0 * radius))
         all_gradients = np.zeros((2, len(request.atoms), 3), dtype=float)
         all_gradients[0, 0, :2] = 2.0 * (radius - 1.0) * np.asarray((x, y)) / radius
         all_gradients[1, 0, :2] = 2.0 * (radius + 1.0) * np.asarray((x, y)) / radius
 
         vectors = np.asarray(
-            ((math.sin(theta), math.cos(theta)),
-             (math.cos(theta), -math.sin(theta))),
+            ((math.sin(theta), math.cos(theta)), (math.cos(theta), -math.sin(theta))),
             dtype=float,
         )
         previous = self._previous(request.previous)
@@ -116,8 +114,9 @@ class PySpawnTestCone(BaseProvider):
     def dump_state(self, directory: Path) -> dict[str, Any]:
         states = self._states
         if self._checkpoint_references is not None:
-            states = {key: value for key, value in states.items()
-                      if key in self._checkpoint_references}
+            states = {
+                key: value for key, value in states.items() if key in self._checkpoint_references
+            }
         manifest: dict[str, str] = {}
         for identifier, state in states.items():
             filename = f"{identifier}.npz"

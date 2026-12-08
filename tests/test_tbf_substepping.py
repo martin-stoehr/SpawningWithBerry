@@ -25,15 +25,19 @@ def make_calculator(calls):
         previous = request.previous.payload if request.previous is not None else None
         tbf = ElectronicProperties.GRADIENTS in request.properties  # centroids never fail
         if tbf and previous is not None and x[0, 0] > 0 and abs(x[0, 0] - previous[0, 0]) > LIMIT:
-            raise ElectronicStructureError("toy energy/gradient continuity failure", retryable=False)
+            raise ElectronicStructureError(
+                "toy energy/gradient continuity failure", retryable=False
+            )
         energies = np.array([0.5 * 0.02 * x[0, 0] ** 2, 0.1 + 0.5 * 0.02 * x[0, 0] ** 2])
         gradients = np.zeros((2, 1, 3))
         gradients[:, 0, 0] = 0.02 * x[0, 0]
         return {
-            "energies": energies, "gradients": gradients,
+            "energies": energies,
+            "gradients": gradients,
             "nacs": np.zeros((2, 2, 1, 3), complex),
             "wavefunction": WavefunctionState(f"{x[0, 0]:.15f}", x.copy()),
         }
+
     return calculate
 
 
@@ -41,21 +45,36 @@ def _runner(tmp_path, substepping, calls):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ntoy\nH -1.0 0 0\n")
     config = SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=0, time_step=4.0, simulation_time=8.0, electronic_method="custom",
-        coupling_mode="nac", spawn_threshold=1e9, minimum_nuclear_time_step=0.25,
-        nuclear_substepping=substepping, write_readable=False,
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=0,
+        time_step=4.0,
+        simulation_time=8.0,
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=1e9,
+        minimum_nuclear_time_step=0.25,
+        nuclear_substepping=substepping,
+        write_readable=False,
         run_directory=tmp_path / substepping,
     )
     runner = SimulationRunner(
-        config, CallableProvider(make_calculator(calls), capabilities=ProviderCapabilities(nacs=True))
+        config,
+        CallableProvider(make_calculator(calls), capabilities=ProviderCapabilities(nacs=True)),
     )
     # A second TBF on the right, moving fast enough to need refined substeps there.
     left = runner.state.trajectories[0]
     left.momenta = B.real([[0.5, 0.0, 0.0]])
     right = TrajectoryBasisFunction(
-        positions=[[1.0, 0.0, 0.0]], momenta=[[5.0, 0.0, 0.0]], widths=left.widths,
-        masses=left.masses, state=0, label="right", identifier="right",
+        positions=[[1.0, 0.0, 0.0]],
+        momenta=[[5.0, 0.0, 0.0]],
+        widths=left.widths,
+        masses=left.masses,
+        state=0,
+        label="right",
+        identifier="right",
     )
     runner.state.add_trajectory(right, 0.0)
     return runner

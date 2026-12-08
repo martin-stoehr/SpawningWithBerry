@@ -14,7 +14,7 @@ from aims_berry.ensemble import member_configs, run_ensemble
 
 def localized_coupling(request):
     coordinate = request.geometry[0, 0]
-    coupling = 2.0 * np.exp(-(coordinate / 0.18) ** 2)
+    coupling = 2.0 * np.exp(-((coordinate / 0.18) ** 2))
     nacs = np.zeros((2, 2, 1, 3), complex)
     nacs[1, 0, 0, 0] = coupling
     nacs[0, 1] = -nacs[1, 0].conj()
@@ -45,12 +45,25 @@ def _base(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
     return SimulationConfig(
-        provider="custom", geometry=xyz, geometry_units="bohr", num_states=2,
-        initial_state=1, time_step=1.0, simulation_time=12.0, initial_condition="wigner",
-        hessian=_hessian(tmp_path), electronic_method="custom", coupling_mode="nac",
-        spawn_threshold=0.03, population_to_spawn=0.05, spawn_cooldown=100.0,
-        spawn_overlap_max=0.99, max_trajectories=2, norm_tolerance=1e-4,
-        write_readable=False, run_directory=tmp_path / "ensemble",
+        provider="custom",
+        geometry=xyz,
+        geometry_units="bohr",
+        num_states=2,
+        initial_state=1,
+        time_step=1.0,
+        simulation_time=12.0,
+        initial_condition="wigner",
+        hessian=_hessian(tmp_path),
+        electronic_method="custom",
+        coupling_mode="nac",
+        spawn_threshold=0.03,
+        population_to_spawn=0.05,
+        spawn_cooldown=100.0,
+        spawn_overlap_max=0.99,
+        max_trajectories=2,
+        norm_tolerance=1e-4,
+        write_readable=False,
+        run_directory=tmp_path / "ensemble",
     )
 
 
@@ -66,13 +79,22 @@ def test_members_share_batches_and_match_solo_runs(tmp_path):
     ensemble = run_ensemble(configs, provider, max_wait=5.0)
     assert not ensemble.failed
     assert provider.threads == {"aims-batching-dispatcher"}
-    assert max(ensemble.members_per_call) == 3          # all three members in one call
-    assert max(ensemble.batch_sizes) >= 3
+    assert max(ensemble.members_per_call) == 3  # all three members in one call
+    assert max(ensemble.requests_per_call) >= 3
     for config, result in zip(configs, ensemble.results):
-        solo = run(replace(config, run_directory=config.run_directory.with_name("solo-" + config.run_directory.name)),
-                   CountingProvider())
-        assert [t.identifier for t in result.state.trajectories] == [t.identifier for t in solo.state.trajectories]
-        assert np.array_equal(B.to_numpy(result.state.amplitudes), B.to_numpy(solo.state.amplitudes))
+        solo = run(
+            replace(
+                config,
+                run_directory=config.run_directory.with_name("solo-" + config.run_directory.name),
+            ),
+            CountingProvider(),
+        )
+        assert [t.identifier for t in result.state.trajectories] == [
+            t.identifier for t in solo.state.trajectories
+        ]
+        assert np.array_equal(
+            B.to_numpy(result.state.amplitudes), B.to_numpy(solo.state.amplitudes)
+        )
         for a, b in zip(result.state.trajectories, solo.state.trajectories):
             assert np.array_equal(B.to_numpy(a.positions), B.to_numpy(b.positions))
 
@@ -84,7 +106,9 @@ def test_a_failing_member_does_not_stop_the_others(tmp_path):
     ensemble = run_ensemble(configs, provider, max_wait=5.0)
     # The toy failure triggers for any member reaching x > -0.45; both are reported, none hangs.
     for value in ensemble.results:
-        assert isinstance(value, ElectronicStructureError) or value.state.quantum_time == pytest.approx(12.0)
+        assert isinstance(
+            value, ElectronicStructureError
+        ) or value.state.quantum_time == pytest.approx(12.0)
 
 
 def test_ensemble_restart_continues_every_member(tmp_path):
@@ -108,7 +132,9 @@ def test_serial_transport_matches_threads(tmp_path):
 
 def test_unknown_transport_is_rejected(tmp_path):
     with pytest.raises(NotImplementedError):
-        run_ensemble(member_configs(_base(tmp_path), seeds=[1]), CountingProvider(), transport="mpi")
+        run_ensemble(
+            member_configs(_base(tmp_path), seeds=[1]), CountingProvider(), transport="mpi"
+        )
 
 
 def test_input_file_and_script_interfaces(tmp_path):
@@ -139,25 +165,36 @@ def test_input_file_and_script_interfaces(tmp_path):
     )
     config = load_config(tmp_path / "aims.in")
     assert config.ensemble_seeds == (5, 6, 7) and config.ensemble_max_wait == 2.5
-    scripted = run_ensemble(tmp_path / "aims.in")              # script interface: path or config
+    scripted = run_ensemble(tmp_path / "aims.in")  # script interface: path or config
     assert not scripted.failed and len(scripted.results) == 3
     assert {r.run_directory.name for r in scripted.results} == {"seed-5", "seed-6", "seed-7"}
-    assert main(["run", str(tmp_path / "aims.in")]) == 0       # `aims-berry run` on an ensemble input
-    assert main(["ensemble", str(tmp_path / "aims.in"), "--seeds", "9", "--transport", "serial"]) == 0
+    assert main(["run", str(tmp_path / "aims.in")]) == 0  # `aims-berry run` on an ensemble input
+    assert (
+        main(["ensemble", str(tmp_path / "aims.in"), "--seeds", "9", "--transport", "serial"]) == 0
+    )
     assert (tmp_path / "runs" / "seed-9" / "simulation.h5").is_file()
     with pytest.raises(ConfigError):
-        (tmp_path / "bad.in").write_text((tmp_path / "aims.in").read_text() + "ensemble_seeds 1,1\n")
+        (tmp_path / "bad.in").write_text(
+            (tmp_path / "aims.in").read_text() + "ensemble_seeds 1,1\n"
+        )
         load_config(tmp_path / "bad.in")
 
 
 def test_process_transport_matches_threads_with_bounded_workers(tmp_path):
     configs = member_configs(_base(tmp_path), seeds=[3, 4, 5, 6, 7], root=tmp_path / "threads")
     threaded = run_ensemble(configs, CountingProvider(), max_wait=5.0)
-    process_configs = member_configs(_base(tmp_path), seeds=[3, 4, 5, 6, 7], root=tmp_path / "processes")
+    process_configs = member_configs(
+        _base(tmp_path), seeds=[3, 4, 5, 6, 7], root=tmp_path / "processes"
+    )
     provider = CountingProvider()
     processed = run_ensemble(
-        process_configs, provider, transport="processes", max_wait=5.0,
-        cpu_workers=2, member_threads=1, server_threads=1,
+        process_configs,
+        provider,
+        transport="processes",
+        max_wait=5.0,
+        cpu_workers=2,
+        member_threads=1,
+        server_threads=1,
     )
     assert not processed.failed, processed.results
     assert processed.resources.workers == 2
@@ -165,31 +202,42 @@ def test_process_transport_matches_threads_with_bounded_workers(tmp_path):
     assert processed.resources.compute_threads == 3
     assert set(processed.member_threads_observed) == {1}
     assert provider.threads == {"aims-batching-dispatcher"}
-    assert max(processed.members_per_call) == 2        # the server sees one client per worker
+    assert max(processed.members_per_call) == 2  # the server sees one client per worker
     for a, b in zip(threaded.results, processed.results):
-        assert [t.identifier for t in a.state.trajectories] == [t.identifier for t in b.state.trajectories]
+        assert [t.identifier for t in a.state.trajectories] == [
+            t.identifier for t in b.state.trajectories
+        ]
         assert np.array_equal(B.to_numpy(a.state.amplitudes), B.to_numpy(b.state.amplitudes))
         assert b.state.amplitudes.device.type == "cpu"
 
 
 def test_process_transport_restart(tmp_path):
     configs = member_configs(replace(_base(tmp_path), simulation_time=6.0), seeds=[3, 4, 5])
-    first = run_ensemble(configs, CountingProvider(), transport="processes", cpu_workers=2, max_wait=5.0)
+    first = run_ensemble(
+        configs, CountingProvider(), transport="processes", cpu_workers=2, max_wait=5.0
+    )
     assert not first.failed, first.results
     extended = [replace(c, simulation_time=12.0) for c in configs]
-    resumed = run_ensemble(extended, CountingProvider(), transport="processes", cpu_workers=3,
-                           max_wait=5.0, restart=True)
+    resumed = run_ensemble(
+        extended,
+        CountingProvider(),
+        transport="processes",
+        cpu_workers=3,
+        max_wait=5.0,
+        restart=True,
+    )
     assert not resumed.failed, resumed.results
     assert all(r.state.quantum_time == pytest.approx(12.0) for r in resumed.results)
 
 
 def test_resource_plan_stays_within_the_cpu_budget(monkeypatch):
-    import aims_berry.ensemble as ensemble
+    from aims_berry import ensemble
+
     monkeypatch.setattr(ensemble, "available_cpus", lambda: 8)
     plan = ensemble.plan_resources(members=40, member_threads=2, server_threads=2)
     assert (plan.workers, plan.compute_threads) == (3, 8)
     assert sum(plan.members_per_worker) == 40
-    assert ensemble.plan_resources(members=2).workers == 2           # never more workers than members
+    assert ensemble.plan_resources(members=2).workers == 2  # never more workers than members
     monkeypatch.setattr(ensemble, "available_cpus", lambda: 256)
     assert ensemble.plan_resources(members=100).workers == ensemble.DEFAULT_MAX_WORKERS
     assert ensemble.plan_resources(members=100, cpu_workers=40).workers == 40
@@ -199,3 +247,13 @@ def test_resource_plan_stays_within_the_cpu_budget(monkeypatch):
     assert ensemble.available_cpus() == 6
     with pytest.warns(RuntimeWarning):
         ensemble.plan_resources(members=40, cpu_workers=8, member_threads=2)
+
+
+def test_auto_transport_follows_the_electronic_device(tmp_path):
+    from aims_berry.ensemble import resolve_transport
+
+    base = _base(tmp_path)
+    assert resolve_transport("auto", [base]) == "threads"
+    assert resolve_transport("auto", [replace(base, electronic_device="cuda")]) == "processes"
+    assert resolve_transport("auto", [replace(base, device="cuda")]) == "processes"
+    assert resolve_transport("serial", [replace(base, device="cuda")]) == "serial"

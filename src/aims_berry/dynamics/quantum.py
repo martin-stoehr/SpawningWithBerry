@@ -36,7 +36,9 @@ class MetricRegularizationError(torch.linalg.LinAlgError):
     """Every overlap eigenvalue fell below the regularization cutoff."""
 
 
-def _retained_subspace(overlap: torch.Tensor, threshold: float) -> tuple[torch.Tensor, torch.Tensor]:
+def _retained_subspace(
+    overlap: torch.Tensor, threshold: float
+) -> tuple[torch.Tensor, torch.Tensor]:
     values, vectors = torch.linalg.eigh(B.hermitian_part(overlap))
     cutoff = threshold * max(float(values.max()), 1.0)
     keep = values > cutoff
@@ -45,7 +47,9 @@ def _retained_subspace(overlap: torch.Tensor, threshold: float) -> tuple[torch.T
     return vectors[:, keep], values[keep]
 
 
-def regularized_metric(overlap: torch.Tensor, threshold: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def regularized_metric(
+    overlap: torch.Tensor, threshold: float
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     overlap = B.cplx(overlap)
     vectors, values = _retained_subspace(overlap, threshold)
     root = torch.sqrt(values).to(B.COMPLEX)
@@ -215,11 +219,17 @@ class GaussianPhases:
         s = fractions.reshape(-1, 1)
         h00, h10 = 2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s
         h01, h11 = -2 * s**3 + 3 * s**2, s**3 - s**2
-        gamma = (h00 * self.start + h10 * dt * self.start_rate
-                 + h01 * self.end + h11 * dt * self.end_rate)
+        gamma = (
+            h00 * self.start
+            + h10 * dt * self.start_rate
+            + h01 * self.end
+            + h11 * dt * self.end_rate
+        )
         d00, d10 = 6 * s**2 - 6 * s, 3 * s**2 - 4 * s + 1
         d01, d11 = -6 * s**2 + 6 * s, 3 * s**2 - 2 * s
-        rate = (d00 * self.start + d01 * self.end) / dt + d10 * self.start_rate + d11 * self.end_rate
+        rate = (
+            (d00 * self.start + d01 * self.end) / dt + d10 * self.start_rate + d11 * self.end_rate
+        )
         return gamma, rate
 
 
@@ -232,7 +242,11 @@ def _to_frozen_gauge(matrices: MatrixSet, gamma: torch.Tensor, rate: torch.Tenso
     phi = torch.exp(1j * gamma)
     rotate = phi[:, None] * phi.conj()[None, :]
     overlap = matrices.overlap * rotate
-    return overlap, matrices.hamiltonian * rotate, matrices.sdot * rotate - 1j * overlap * rate[None, :]
+    return (
+        overlap,
+        matrices.hamiltonian * rotate,
+        matrices.sdot * rotate - 1j * overlap * rate[None, :],
+    )
 
 
 class _RefinementLevel:
@@ -246,14 +260,20 @@ class _RefinementLevel:
     """
 
     def __init__(
-        self, start: MatrixSet, end: MatrixSet, dt: float, substeps: int, threshold: float,
-        reference: str = "hamiltonian", phases: GaussianPhases | None = None,
+        self,
+        start: MatrixSet,
+        end: MatrixSet,
+        dt: float,
+        substeps: int,
+        threshold: float,
+        reference: str = "hamiltonian",
+        phases: GaussianPhases | None = None,
     ):
         self.reference = reference
         device = start.overlap.device
-        fractions = (
-            torch.arange(substeps + 1, dtype=B.REAL, device=device) / substeps
-        )[:, None, None]
+        fractions = (torch.arange(substeps + 1, dtype=B.REAL, device=device) / substeps)[
+            :, None, None
+        ]
         weights = 1.0 - fractions
         if phases is None:
             s0, h0, t0 = start.overlap, start.hamiltonian, start.sdot
@@ -270,8 +290,8 @@ class _RefinementLevel:
         tau = 0.5 * (raw_tau - raw_tau.mH) + 0.5 * metric_derivative
         if phases is not None:
             gamma, rate = phases.at(fractions, dt)
-            phi = torch.exp(1j * gamma)                             # (K, N)
-            rotate = phi.conj()[:, :, None] * phi[:, None, :]        # Phi^H M Phi
+            phi = torch.exp(1j * gamma)  # (K, N)
+            rotate = phi.conj()[:, :, None] * phi[:, None, :]  # Phi^H M Phi
             tau = (tau + 1j * overlap * rate[:, None, :]) * rotate
             overlap = overlap * rotate
             hamiltonian = hamiltonian * rotate
@@ -287,7 +307,11 @@ class _RefinementLevel:
         dimension = overlap.shape[-1]
         mid_counts = _retained_counts(self.mid_values, threshold)
         node_counts = _retained_counts(node_values, threshold)
-        full = (mid_counts == dimension) & (node_counts[:-1] == dimension) & (node_counts[1:] == dimension)
+        full = (
+            (mid_counts == dimension)
+            & (node_counts[:-1] == dimension)
+            & (node_counts[1:] == dimension)
+        )
         self.full_rank = full.tolist()
         self.mid_counts = mid_counts.tolist()
         self.node_cholesky = None
@@ -300,7 +324,8 @@ class _RefinementLevel:
             if bool(torch.any(info != 0)):
                 failed = (info != 0).tolist()
                 self.full_rank = [
-                    ok and not failed[k] and not failed[k + 1] for k, ok in enumerate(self.full_rank)
+                    ok and not failed[k] and not failed[k + 1]
+                    for k, ok in enumerate(self.full_rank)
                 ]
 
     def step(self, coefficients: torch.Tensor, index: int) -> torch.Tensor:
@@ -309,14 +334,17 @@ class _RefinementLevel:
         dt = self.dt
         metric_norm0 = B.vdot(coefficients, overlap @ coefficients)
         operator = (
-            hamiltonian if self.reference == "hamiltonian"
+            hamiltonian
+            if self.reference == "hamiltonian"
             else hamiltonian - 1j * self.mid_tau[index]
         )
         energy = (B.vdot(coefficients, operator @ coefficients) / metric_norm0).real
         effective = hamiltonian - energy * overlap - 1j * self.mid_tau[index]
         count = self.mid_counts[index]
         if count == 0:
-            raise MetricRegularizationError("all overlap eigenvalues were removed by regularization")
+            raise MetricRegularizationError(
+                "all overlap eigenvalues were removed by regularization"
+            )
         vectors = self.mid_vectors[index][:, -count:]
         values = self.mid_values[index][-count:]
         projected_s = torch.diag(values.to(B.COMPLEX))
@@ -390,8 +418,8 @@ def adaptive_cayley_step(
     # fine solution against which to test the first Cayley map.
     if floor > dt:
         floor = dt / 4096.0
-    maximum = max(1, int(math.floor(dt / floor + 1.0e-12)))
-    maximum_power = 1 << int(math.floor(math.log2(maximum)))
+    maximum = max(1, math.floor(dt / floor + 1.0e-12))
+    maximum_power = 1 << math.floor(math.log2(maximum))
 
     coefficients = B.cplx(amplitudes, device=start.overlap.device)
     norm_before = metric_norm(coefficients, start.overlap)

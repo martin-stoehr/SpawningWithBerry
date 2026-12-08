@@ -150,7 +150,9 @@ Seeds are `FIRST:STOP` (STOP exclusive), comma-separated values, or both
 - **How members run.** `ensemble_transport` chooses how members share the
   electronic-structure provider:
   - `serial` runs them one after another.
-  - `threads` (default) runs every member in its own thread. One dispatcher sends all
+  - `auto` (default) selects `processes` when the electronic structure runs on a GPU
+    (`electronic_device`, or `device` if that is unset) and `threads` otherwise.
+  - `threads` runs every member in its own thread. One dispatcher sends all
     pending requests to the provider as one batch once every running member waits for
     electronic structure, or after `ensemble_max_wait` seconds (default 1.0).
   - `processes` runs the members as threads inside `ensemble_cpu_workers` worker
@@ -180,7 +182,7 @@ aims-berry ensemble aims.in --transport processes --cpu-workers 8 --member-threa
 from aims_berry import load_config, run_ensemble
 
 result = run_ensemble("aims.in")                 # or run_ensemble(load_config("aims.in"))
-print(result.failed, result.batch_sizes)
+print(result.failed, result.requests_per_call)
 ```
 
 `run_ensemble` also takes a list of plain configs (`aims_berry.ensemble.member_configs`)

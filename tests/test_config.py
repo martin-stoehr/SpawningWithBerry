@@ -23,10 +23,12 @@ def _write(tmp_path: Path, extra: str = "") -> Path:
 
 
 def test_parser_comments_quoting_units_and_repeated_records(tmp_path):
-    config = load_config(_write(
-        tmp_path,
-        "write_xyz yes\nadaptive_classical_timestep on\n",
-    ))
+    config = load_config(
+        _write(
+            tmp_path,
+            "write_xyz yes\nadaptive_classical_timestep on\n",
+        )
+    )
     assert config.geometry == tmp_path / "quoted geometry.xyz"
     assert config.time_step == pytest.approx(0.5 * AU_TIME_PER_FS)
     assert config.provider_option_dict() == {"label": "first", "scale": 2.5}
@@ -37,9 +39,12 @@ def test_parser_comments_quoting_units_and_repeated_records(tmp_path):
 
 def test_classical_energy_timestep_adaptation_is_enabled_by_default(tmp_path):
     assert load_config(_write(tmp_path)).adaptive_classical_timestep is True
-    assert load_config(
-        _write(tmp_path, "adaptive_classical_timestep false\n")
-    ).adaptive_classical_timestep is False
+    assert (
+        load_config(
+            _write(tmp_path, "adaptive_classical_timestep false\n")
+        ).adaptive_classical_timestep
+        is False
+    )
 
 
 def test_readable_history_is_enabled_by_default(tmp_path):
@@ -47,9 +52,7 @@ def test_readable_history_is_enabled_by_default(tmp_path):
     assert load_config(_write(tmp_path, "write_readable false\n")).write_readable is False
 
 
-@pytest.mark.parametrize(
-    "keyword", ["write_xyz", "write_readable", "adaptive_classical_timestep"]
-)
+@pytest.mark.parametrize("keyword", ["write_xyz", "write_readable", "adaptive_classical_timestep"])
 @pytest.mark.parametrize("value", ["maybe", "1", "banana"])
 def test_boolean_controls_require_an_explicit_boolean(tmp_path, keyword, value):
     with pytest.raises(ConfigError, match="expected true/false"):
@@ -58,18 +61,19 @@ def test_boolean_controls_require_an_explicit_boolean(tmp_path, keyword, value):
 
 def test_explicit_cartesian_nuclear_masses_are_parsed_and_validated(tmp_path):
     config = load_config(_write(tmp_path, "nuclear_masses 1822 1822 1e30\n"))
-    masses, widths = masses_and_widths(
-        ("H",), config.gaussian_widths, config.nuclear_masses
-    )
+    masses, widths = masses_and_widths(("H",), config.gaussian_widths, config.nuclear_masses)
     assert np.array_equal(masses, np.asarray((1822.0, 1822.0, 1.0e30)))
     assert np.array_equal(widths, np.asarray((6.0, 6.0, 6.0)))
 
 
-@pytest.mark.parametrize("extra, match", [
-    ("num_states 3\n", "duplicate"),
-    ("not_a_keyword 4\n", "unknown keyword"),
-    ("state_weights 0.2 banana\n", "could not convert"),
-])
+@pytest.mark.parametrize(
+    "extra, match",
+    [
+        ("num_states 3\n", "duplicate"),
+        ("not_a_keyword 4\n", "unknown keyword"),
+        ("state_weights 0.2 banana\n", "could not convert"),
+    ],
+)
 def test_parser_reports_filename_and_line(tmp_path, extra, match):
     path = _write(tmp_path, extra)
     with pytest.raises(ConfigError, match=match) as caught:
@@ -117,10 +121,7 @@ def test_ethylene_production_config_and_wigner_sample_are_reproducible():
     assert config.nac_gap_threshold == pytest.approx(0.6 / 27.211386245988)
     assert config.provider_option_dict()["ci_root_overlap_min"] == 0.7
     assert config.provider_option_dict()["continuity_policy"] == "record"
-    assert (
-        config.provider_option_dict()["energy_gradient_consistency_tolerance"]
-        == 1.0e-4
-    )
+    assert config.provider_option_dict()["energy_gradient_consistency_tolerance"] == 1.0e-4
     assert config.simulation_time / AU_TIME_PER_FS == pytest.approx(249.9916951526321)
     assert np.array_equal(first[0], second[0])
     assert np.array_equal(first[1], second[1])
@@ -135,16 +136,15 @@ def test_ethylene_production_config_and_wigner_sample_are_reproducible():
 def test_ethylene_protocol_manifest_matches_production_controls():
     root = Path(__file__).parents[1]
     config = load_config(root / "examples/ethylene_pyscf/production.in")
-    manifest = json.loads(
-        (root / "examples/ethylene_pyscf/protocol-manifest.json").read_text()
-    )
+    manifest = json.loads((root / "examples/ethylene_pyscf/protocol-manifest.json").read_text())
     canonical = manifest["canonical_aims_controls"]
     assert canonical["normal_time_step_au"] == 20
     assert canonical["coupling_time_step_au"] == config.coupling_time_step
     assert canonical["normal_time_step_au"] == config.time_step
-    assert manifest["deliberate_deviations"][
-        "minimum_nuclear_time_step_au"
-    ] == config.minimum_nuclear_time_step
+    assert (
+        manifest["deliberate_deviations"]["minimum_nuclear_time_step_au"]
+        == config.minimum_nuclear_time_step
+    )
     production_spawn = manifest["production_spawn_control"]
     assert production_spawn["threshold_au"] == config.spawn_threshold
     assert production_spawn["minimum_parent_population"] == config.population_to_spawn
@@ -152,28 +152,26 @@ def test_ethylene_protocol_manifest_matches_production_controls():
     assert manifest["reported_controls"]["electronic_method"].startswith(
         "equal-weight SA(3)-CAS(2e,2o)/6-31G*"
     )
-    local_tolerance = manifest["deliberate_deviations"][
-        "local_energy_gradient_consistency_hartree"
-    ]
-    assert local_tolerance == config.provider_option_dict()[
-        "energy_gradient_consistency_tolerance"
-    ]
+    local_tolerance = manifest["deliberate_deviations"]["local_energy_gradient_consistency_hartree"]
+    assert local_tolerance == config.provider_option_dict()["energy_gradient_consistency_tolerance"]
     defect = json.loads(
-        (root / "tests/data/ethylene_seed87066_classical_step_defect.json")
-        .read_text()
+        (root / "tests/data/ethylene_seed87066_classical_step_defect.json").read_text()
     )
     assert abs(defect["active_state_energy_gradient_residual_hartree"]) > local_tolerance
     assert abs(defect["active_state_energy_gradient_residual_hartree"]) < config.energy_tolerance
-    assert manifest["deliberate_deviations"][
-        "classical_energy_tolerance_hartree"
-    ] == config.classical_energy_tolerance
-    assert manifest["deliberate_deviations"][
-        "classical_energy_numerical_margin_hartree"
-    ] == config.classical_energy_numerical_margin
+    assert (
+        manifest["deliberate_deviations"]["classical_energy_tolerance_hartree"]
+        == config.classical_energy_tolerance
+    )
+    assert (
+        manifest["deliberate_deviations"]["classical_energy_numerical_margin_hartree"]
+        == config.classical_energy_numerical_margin
+    )
 
 
 def test_new_defaults_and_legacy_checkpoint_configs(tmp_path):
     from aims_berry.config import SimulationConfig, config_from_dict
+
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nh\nH 0 0 0\n")
     config = SimulationConfig(provider="custom", geometry=xyz, electronic_method="custom")

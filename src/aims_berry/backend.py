@@ -118,6 +118,7 @@ def logm_unitary(unitary: torch.Tensor) -> torch.Tensor:
 
 def _cost_assignment_numpy(score: np.ndarray) -> np.ndarray:
     from scipy.optimize import linear_sum_assignment
+
     row, col = linear_sum_assignment(-score)
     return col[np.argsort(row)]
 

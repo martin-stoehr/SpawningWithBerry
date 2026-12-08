@@ -30,7 +30,7 @@ class StackedBasis:
     states: torch.Tensor
 
     @classmethod
-    def from_trajectories(cls, trajectories: list[TrajectoryBasisFunction]) -> "StackedBasis":
+    def from_trajectories(cls, trajectories: list[TrajectoryBasisFunction]) -> StackedBasis:
         device = trajectories[0].device
         return cls(
             positions=torch.stack([t.positions.reshape(-1) for t in trajectories]),
@@ -50,10 +50,10 @@ class StackedBasis:
 class PairFactors:
     """One-dimensional pair factors for bra ``i`` (rows) and ket ``j`` (columns)."""
 
-    log_one_d: torch.Tensor        # (N, M, ndof) complex log s_ij,k
-    log_overlap: torch.Tensor      # (N, M) complex log of the nuclear overlap
-    mean: torch.Tensor             # (N, M, ndof) complex product-Gaussian mean
-    variance: torch.Tensor         # (N, M, ndof) real product-Gaussian variance
+    log_one_d: torch.Tensor  # (N, M, ndof) complex log s_ij,k
+    log_overlap: torch.Tensor  # (N, M) complex log of the nuclear overlap
+    mean: torch.Tensor  # (N, M, ndof) complex product-Gaussian mean
+    variance: torch.Tensor  # (N, M, ndof) real product-Gaussian variance
     ket: StackedBasis
 
     @property
@@ -92,7 +92,9 @@ def momentum_tensor(factors: PairFactors) -> torch.Tensor:
     """``<g_i | -i d/dR_k | g_j>`` for every pair, shape ``(N, M, ndof)``."""
     ket = factors.ket
     one_d = factors.nuclear_overlap[..., None]
-    return one_d * (ket.momenta[None] + 2j * ket.widths[None] * (factors.mean - ket.positions[None]))
+    return one_d * (
+        ket.momenta[None] + 2j * ket.widths[None] * (factors.mean - ket.positions[None])
+    )
 
 
 def kinetic_matrix(factors: PairFactors) -> torch.Tensor:
@@ -146,7 +148,9 @@ def gaussian_overlap(
     return complex(_pair(left, right).nuclear_overlap[0, 0])
 
 
-def gaussian_momentum(left: TrajectoryBasisFunction, right: TrajectoryBasisFunction) -> torch.Tensor:
+def gaussian_momentum(
+    left: TrajectoryBasisFunction, right: TrajectoryBasisFunction
+) -> torch.Tensor:
     return momentum_tensor(_pair(left, right))[0, 0].reshape(left.positions.shape)
 
 
@@ -169,15 +173,23 @@ def gaussian_sdot(
     return complex(sdot_matrix(factors, B.real(rdot)[None], B.real(pdot)[None], gamma_dot)[0, 0])
 
 
-def overlap_1d(r1: float, p1: float, a1: float, g1: float, r2: float, p2: float, a2: float, g2: float) -> complex:
+def overlap_1d(
+    r1: float, p1: float, a1: float, g1: float, r2: float, p2: float, a2: float, g2: float
+) -> complex:
     total_a = a1 + a2
     linear = 2 * a1 * r1 + 2 * a2 * r2 + 1j * (p2 - p1)
     constant = -a1 * r1**2 - a2 * r2**2 - 1j * p2 * r2 + 1j * p1 * r1 + 1j * (g2 - g1)
     normalization = (2 * a1 / math.pi) ** 0.25 * (2 * a2 / math.pi) ** 0.25
-    return complex(normalization * math.sqrt(math.pi / total_a) * cmath.exp(constant + linear**2 / (4 * total_a)))
+    return complex(
+        normalization
+        * math.sqrt(math.pi / total_a)
+        * cmath.exp(constant + linear**2 / (4 * total_a))
+    )
 
 
-def momentum_1d(r1: float, p1: float, a1: float, r2: float, p2: float, a2: float, overlap: complex) -> complex:
+def momentum_1d(
+    r1: float, p1: float, a1: float, r2: float, p2: float, a2: float, overlap: complex
+) -> complex:
     total_a = a1 + a2
     mean_x = (2 * a1 * r1 + 2 * a2 * r2 + 1j * (p2 - p1)) / (2 * total_a)
     return overlap * (p2 + 2j * a2 * (mean_x - r2))

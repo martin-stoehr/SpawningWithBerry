@@ -22,8 +22,11 @@ def _complex_fixture(value):
 
 def trajectory(x, p):
     return TrajectoryBasisFunction(
-        positions=np.array([[x, 0.0, 0.0]]), momenta=np.array([[p, 0.0, 0.0]]),
-        widths=np.full((1, 3), 2.0), masses=np.full((1, 3), 1837.0), state=0,
+        positions=np.array([[x, 0.0, 0.0]]),
+        momenta=np.array([[p, 0.0, 0.0]]),
+        widths=np.full((1, 3), 2.0),
+        masses=np.full((1, 3), 1837.0),
+        state=0,
     )
 
 
@@ -57,9 +60,7 @@ def test_adaptive_metric_unitary_map_does_not_accumulate_norm_drift():
     overlap = initial_overlap
     for index in range(200):
         next_coupling = 0.08 + 0.03 * np.sin(0.07 * (index + 1))
-        next_overlap = np.array(
-            [[1.0, next_coupling], [next_coupling, 1.0]], complex
-        )
+        next_overlap = np.array([[1.0, next_coupling], [next_coupling, 1.0]], complex)
         metric_derivative = next_overlap - overlap
         hamiltonian = np.array([[0.1, 0.02j], [-0.02j, 0.14]], complex)
         start = MatrixSet(overlap, hamiltonian, 0.5 * metric_derivative)
@@ -81,15 +82,19 @@ def test_adaptive_metric_unitary_map_does_not_accumulate_norm_drift():
 def test_cayley_reproduces_archived_ethylene_transfer_and_ignores_energy_offset():
     # Step 500 of the invalidated run: the former unshifted Cayley step produced
     # |c_child|=4.7e-7 even though the stored interstate element is 2.36e-3 Eh.
-    hamiltonian = np.array([
-        [-77.6156504, -0.0007257589600039746 - 0.0022423493191650336j],
-        [-0.0007257589600039746 + 0.0022423493191650336j, -77.6159233],
-    ])
+    hamiltonian = np.array(
+        [
+            [-77.6156504, -0.0007257589600039746 - 0.0022423493191650336j],
+            [-0.0007257589600039746 + 0.0022423493191650336j, -77.6159233],
+        ]
+    )
     overlap = np.eye(2, dtype=complex)
-    coefficients = np.array([
-        -0.965655093 + 0.259827331j,
-        -3.16851078e-7 + 1.04121634e-8j,
-    ])
+    coefficients = np.array(
+        [
+            -0.965655093 + 0.259827331j,
+            -3.16851078e-7 + 1.04121634e-8j,
+        ]
+    )
     matrices = MatrixSet(overlap, hamiltonian, np.zeros((2, 2), complex))
     propagated = cayley_step(coefficients, matrices, 10.0)
     exact = expm(-10j * hamiltonian) @ coefficients
@@ -99,13 +104,14 @@ def test_cayley_reproduces_archived_ethylene_transfer_and_ignores_energy_offset(
     offset = 1000.0
     shifted = MatrixSet(overlap, hamiltonian + offset * overlap, np.zeros((2, 2), complex))
     shifted_result = cayley_step(coefficients, shifted, 10.0)
-    assert np.allclose(np.abs(to_numpy(shifted_result)) ** 2, np.abs(to_numpy(propagated)) ** 2, atol=1e-12)
+    assert np.allclose(
+        np.abs(to_numpy(shifted_result)) ** 2, np.abs(to_numpy(propagated)) ** 2, atol=1e-12
+    )
 
 
 def test_seed87062_replay_failure_did_not_originate_at_spawn_insertion():
     payload = json.loads(
-        (Path(__file__).parent / "data" / "ethylene_seed87062_replay_entry.json")
-        .read_text()
+        (Path(__file__).parent / "data" / "ethylene_seed87062_replay_entry.json").read_text()
     )
     canonical = payload["canonical"]
     insertion = payload["insertion"]
@@ -123,10 +129,12 @@ def test_seed87062_replay_failure_did_not_originate_at_spawn_insertion():
     )
 
     def energy(coefficients, matrices):
-        return float(np.real(
-            np.vdot(coefficients, to_numpy(matrices.hamiltonian) @ coefficients)
-            / np.vdot(coefficients, to_numpy(matrices.overlap) @ coefficients)
-        ))
+        return float(
+            np.real(
+                np.vdot(coefficients, to_numpy(matrices.hamiltonian) @ coefficients)
+                / np.vdot(coefficients, to_numpy(matrices.overlap) @ coefficients)
+            )
+        )
 
     assert new_coefficients[1] == 0j
     assert metric_norm(new_coefficients, new_matrices.overlap) == pytest.approx(
@@ -232,16 +240,16 @@ def test_adaptive_cayley_repairs_three_tbf_ethylene_failure():
 def test_gaussian_tau_matches_finite_difference_metric_derivative():
     basis = [trajectory(-0.12, 0.3), trajectory(0.17, -0.2)]
     velocities = [np.array([[0.04, 0.0, 0.0]]), np.array([[-0.03, 0.0, 0.0]])]
-    momentum_derivatives = [
-        np.array([[0.02, 0.0, 0.0]]), np.array([[-0.01, 0.0, 0.0]])
-    ]
-    tau = np.asarray([
+    momentum_derivatives = [np.array([[0.02, 0.0, 0.0]]), np.array([[-0.01, 0.0, 0.0]])]
+    tau = np.asarray(
         [
-            gaussian_sdot(left, right, velocities[j], momentum_derivatives[j])
-            for j, right in enumerate(basis)
+            [
+                gaussian_sdot(left, right, velocities[j], momentum_derivatives[j])
+                for j, right in enumerate(basis)
+            ]
+            for left in basis
         ]
-        for left in basis
-    ])
+    )
     epsilon = 1.0e-6
     displaced = []
     for sign in (-1.0, 1.0):

@@ -41,12 +41,16 @@ def verlet_drift(
     return positions + dt * half / masses, half
 
 
-def verlet_kick(half: torch.Tensor, dt: float | torch.Tensor, gradient: torch.Tensor) -> torch.Tensor:
+def verlet_kick(
+    half: torch.Tensor, dt: float | torch.Tensor, gradient: torch.Tensor
+) -> torch.Tensor:
     """Second half-kick of velocity Verlet with the endpoint gradient."""
     return half - 0.5 * dt * gradient
 
 
-def _boris_rotate(velocity: torch.Tensor, curvature: torch.Tensor, masses: torch.Tensor, dt: float) -> torch.Tensor:
+def _boris_rotate(
+    velocity: torch.Tensor, curvature: torch.Tensor, masses: torch.Tensor, dt: float
+) -> torch.Tensor:
     flat_v = velocity.reshape(-1)
     flat_m = masses.reshape(-1)
     omega = B.real(curvature, device=velocity.device).reshape(flat_v.numel(), flat_v.numel())

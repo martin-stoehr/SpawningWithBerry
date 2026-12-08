@@ -44,9 +44,17 @@ class TaskQueue:
         self.failed: dict[str, str] = {}
         self._counter = itertools.count()
 
-    def add(self, kind: TaskKind, time: float, identifier: str, *, dependencies=(), payload=None) -> Task:
+    def add(
+        self, kind: TaskKind, time: float, identifier: str, *, dependencies=(), payload=None
+    ) -> Task:
         order = list(TaskKind).index(kind)
-        task = Task((float(time), order, f"{next(self._counter):012d}"), kind, identifier, frozenset(dependencies), payload or {})
+        task = Task(
+            (float(time), order, f"{next(self._counter):012d}"),
+            kind,
+            identifier,
+            frozenset(dependencies),
+            payload or {},
+        )
         heapq.heappush(self._heap, task)
         return task
 
@@ -76,8 +84,13 @@ class TaskQueue:
     def to_dict(self) -> dict[str, Any]:
         return {
             "pending": [
-                {"priority": list(t.priority), "kind": t.kind.value, "identifier": t.identifier,
-                 "dependencies": sorted(t.dependencies), "payload": t.payload}
+                {
+                    "priority": list(t.priority),
+                    "kind": t.kind.value,
+                    "identifier": t.identifier,
+                    "dependencies": sorted(t.dependencies),
+                    "payload": t.payload,
+                }
                 for t in sorted(self._heap)
             ],
             "completed": sorted(self.completed),
@@ -85,12 +98,18 @@ class TaskQueue:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "TaskQueue":
+    def from_dict(cls, data: dict[str, Any]) -> TaskQueue:
         queue = cls()
         queue.completed = set(data.get("completed", []))
         queue.failed = dict(data.get("failed", {}))
         for item in data.get("pending", []):
-            task = Task(tuple(item["priority"]), TaskKind(item["kind"]), item["identifier"], frozenset(item["dependencies"]), item["payload"])
+            task = Task(
+                tuple(item["priority"]),
+                TaskKind(item["kind"]),
+                item["identifier"],
+                frozenset(item["dependencies"]),
+                item["payload"],
+            )
             heapq.heappush(queue._heap, task)
         return queue
 

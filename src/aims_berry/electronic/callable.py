@@ -16,7 +16,9 @@ from .base import (
 class CallableProvider(BaseProvider):
     def __init__(
         self,
-        function: Callable[[ElectronicStructureRequest], ElectronicStructureResult | dict[str, Any]],
+        function: Callable[
+            [ElectronicStructureRequest], ElectronicStructureResult | dict[str, Any]
+        ],
         *,
         capabilities: ProviderCapabilities | None = None,
         tensors: bool = False,

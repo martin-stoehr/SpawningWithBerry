@@ -13,7 +13,7 @@ from aims_berry.electronic.base import (
 )
 
 pytest.importorskip("seqm")
-from aims_berry.electronic.seqm import SeqmProvider  # noqa: E402
+from aims_berry.electronic.seqm import SeqmProvider
 
 pytestmark = pytest.mark.seqm
 
@@ -21,10 +21,19 @@ ATOMS = ("C", "C", "H", "H", "H", "H")
 NUMBERS = (6, 6, 1, 1, 1, 1)
 # Deliberately not sorted by atomic number: the provider must reorder internally.
 UNSORTED = ("H", "C", "H", "H", "C", "H")
-PLANAR = np.array([
-    [-0.6695, 0.0, 0.0], [0.6695, 0.0, 0.0], [-1.2321, 0.9289, 0.0],
-    [-1.2321, -0.9289, 0.0], [1.2321, 0.9289, 0.0], [1.2321, -0.9289, 0.0],
-]) * BOHR_PER_ANGSTROM
+PLANAR = (
+    np.array(
+        [
+            [-0.6695, 0.0, 0.0],
+            [0.6695, 0.0, 0.0],
+            [-1.2321, 0.9289, 0.0],
+            [-1.2321, -0.9289, 0.0],
+            [1.2321, 0.9289, 0.0],
+            [1.2321, -0.9289, 0.0],
+        ]
+    )
+    * BOHR_PER_ANGSTROM
+)
 
 
 def _distorted(seed=1, scale=0.15):
@@ -37,8 +46,14 @@ def _request(geometry, *, atoms=ATOMS, gradients=True, previous=None, active=1):
     if gradients:
         properties.add(ElectronicProperties.GRADIENTS)
     return ElectronicStructureRequest(
-        atoms=atoms, atomic_numbers=numbers, geometry=geometry, states=(0, 1, 2),
-        properties=frozenset(properties), active_state=active, time=0.0, previous=previous,
+        atoms=atoms,
+        atomic_numbers=numbers,
+        geometry=geometry,
+        states=(0, 1, 2),
+        properties=frozenset(properties),
+        active_state=active,
+        time=0.0,
+        previous=previous,
         gradient_states=(0, 1, 2) if gradients else None,
         nac_pairs=((0, 1), (0, 2), (1, 2)),
     )
@@ -87,7 +102,9 @@ def test_fomo_gradients_match_energy_differences_and_batch_sizes_may_change():
                 point[atom, axis] += sign * step
                 displaced.append(_request(point, gradients=False))
     energies = B.to_numpy(torch.stack([v.energies for v in fomo.evaluate_batch(displaced)]))
-    finite = (energies.reshape(6, 3, 2, 3)[:, :, 0] - energies.reshape(6, 3, 2, 3)[:, :, 1]) / (2 * step)
+    finite = (energies.reshape(6, 3, 2, 3)[:, :, 0] - energies.reshape(6, 3, 2, 3)[:, :, 1]) / (
+        2 * step
+    )
     analytic = B.to_numpy(result.gradients)
     for state in range(3):
         error = np.max(np.abs(analytic[state] - finite[..., state]))
@@ -106,9 +123,7 @@ def test_batch_matches_single_and_atom_order_is_restored(provider):
     assert tuple(ATOMS[i] for i in permutation) == UNSORTED
     shuffled = provider.evaluate(_request(geometries[1][permutation], atoms=UNSORTED))
     assert torch.allclose(shuffled.energies, single.energies, atol=1e-10, rtol=0)
-    assert torch.allclose(
-        shuffled.gradients, single.gradients[:, permutation], atol=1e-8, rtol=0
-    )
+    assert torch.allclose(shuffled.gradients, single.gradients[:, permutation], atol=1e-8, rtol=0)
 
 
 def test_root_phases_follow_the_previous_step(provider):
@@ -145,10 +160,12 @@ def test_checkpoint_round_trip_restores_referenced_wavefunctions(provider, tmp_p
 def test_batch_members_report_only_their_requested_gradients(provider):
     def single_state(geometry, state):
         request = _request(geometry, active=state)
-        return ElectronicStructureRequest(**{
-            **{field: getattr(request, field) for field in request.__dataclass_fields__},
-            "gradient_states": (state,),
-        })
+        return ElectronicStructureRequest(
+            **{
+                **{field: getattr(request, field) for field in request.__dataclass_fields__},
+                "gradient_states": (state,),
+            }
+        )
 
     geometry = _distorted(seed=10)
     on_s0, on_s1 = provider.evaluate_batch([single_state(geometry, 0), single_state(geometry, 1)])
@@ -173,10 +190,12 @@ def test_tbf_and_centroid_requests_share_one_engine_call(provider):
 
 def test_screened_pairs_are_masked(provider):
     request = _request(_distorted(seed=7))
-    request = ElectronicStructureRequest(**{
-        **{field: getattr(request, field) for field in request.__dataclass_fields__},
-        "nac_gap_threshold": 1e-6,
-    })
+    request = ElectronicStructureRequest(
+        **{
+            **{field: getattr(request, field) for field in request.__dataclass_fields__},
+            "nac_gap_threshold": 1e-6,
+        }
+    )
     result = provider.evaluate(request)
     assert not bool(torch.any(result.nac_mask))
     assert len(result.metadata["screened_nac_pairs"]) == 3
@@ -208,7 +227,9 @@ def test_cvx_gradients_warm_starts_and_batches(cvx):
     for state in range(3):
         error = np.max(np.abs(analytic[state] - finite[..., state]))
         assert error < 1e-4 * np.max(np.abs(analytic[state]))
-    single = cvx.evaluate(_request(displaced[5].geometry, gradients=False, previous=centre.wavefunction))
+    single = cvx.evaluate(
+        _request(displaced[5].geometry, gradients=False, previous=centre.wavefunction)
+    )
     assert torch.allclose(single.energies, results[5].energies, atol=1e-9, rtol=0)
     cold = cvx.evaluate(_request(displaced[5].geometry, gradients=False))  # no stale references
     assert torch.allclose(cold.energies, results[5].energies, atol=1e-7, rtol=0)

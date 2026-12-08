@@ -10,6 +10,10 @@ from .berry import (
 )
 
 __all__ = [
-    "GaugeTracker", "GaugeTransform", "line_integral_phase", "phase_distance",
-    "transform_nacs", "wilson_loop",
+    "GaugeTracker",
+    "GaugeTransform",
+    "line_integral_phase",
+    "phase_distance",
+    "transform_nacs",
+    "wilson_loop",
 ]

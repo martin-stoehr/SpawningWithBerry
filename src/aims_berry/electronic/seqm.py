@@ -9,7 +9,7 @@ PySEQM keeps cross-call state (warm starts, NAC phase references, overlap
 wavefunctions) per ``ElectronicStructure`` object for a *fixed* batch.  AIMS batches
 change composition every call, so that state is disabled here and kept per
 trajectory instead: each result carries a :class:`WavefunctionState` whose payload
-holds that member's detached PySEQM wavefunction and SCF density.  The next request
+holds that molecule's detached PySEQM wavefunction and SCF density.  The next request
 of the same TBF (or centroid pair) passes it back as ``request.previous``; it seeds
 the SCF and supplies ``<Psi_I(previous)|Psi_J(current)>`` for root-phase continuity.
 
@@ -40,8 +40,8 @@ from .base import (
 )
 
 HARTREE_EV = 27.211386245988
-_GRADIENT_TO_AU = 1.0 / (HARTREE_EV * BOHR_PER_ANGSTROM)   # eV/A -> Eh/bohr
-_NAC_TO_AU = 1.0 / BOHR_PER_ANGSTROM                       # 1/A -> 1/bohr
+_GRADIENT_TO_AU = 1.0 / (HARTREE_EV * BOHR_PER_ANGSTROM)  # eV/A -> Eh/bohr
+_NAC_TO_AU = 1.0 / BOHR_PER_ANGSTROM  # 1/A -> 1/bohr
 _STATE_FILE = "seqm_wavefunctions.pt"
 
 
@@ -51,15 +51,20 @@ def _imports():
         from seqm.ElectronicStructure import ElectronicStructure
         from seqm.Molecule import Molecule
         from seqm.seqm_functions.constants import Constants
-        from seqm.tracking.wavefunction_overlaps import state_overlaps, wavefunctions
         from seqm.tracking import build_state_reference
+        from seqm.tracking.wavefunction_overlaps import state_overlaps, wavefunctions
     except ImportError as exc:  # pragma: no cover - exercised only without seqm
         raise ElectronicStructureError(
             "the seqm provider requires PySEQM (`pip install` it from its source tree)",
             retryable=False,
         ) from exc
     return (
-        seqm, ElectronicStructure, Molecule, Constants, state_overlaps, wavefunctions,
+        seqm,
+        ElectronicStructure,
+        Molecule,
+        Constants,
+        state_overlaps,
+        wavefunctions,
         build_state_reference,
     )
 
@@ -145,9 +150,7 @@ class SeqmProvider(BaseProvider):
         # amplitudes, or CASCI Davidson guesses).  On by default for CVX, whose
         # nonlinear reference optimization otherwise restarts from scratch.
         self.warm_start = bool(self.options.get("warm_start", self.excited_method == "cvx"))
-        self.state_tracking = bool(
-            self.options.get("state_tracking", self.fomo_kT is None)
-        )
+        self.state_tracking = bool(self.options.get("state_tracking", self.fomo_kT is None))
         if self.state_tracking and self.fomo_kT is not None:
             raise ElectronicStructureError(
                 "seqm state_tracking is not supported together with fomo_kT", retryable=False
@@ -193,8 +196,7 @@ class SeqmProvider(BaseProvider):
         """Retain only wavefunctions needed by live TBFs, centroids, or replay snapshots."""
         self._checkpoint_references = frozenset(identifiers)
         self._states = {
-            key: value for key, value in self._states.items()
-            if key in self._checkpoint_references
+            key: value for key, value in self._states.items() if key in self._checkpoint_references
         }
 
     def adopt_wavefunction(self, wavefunction: WavefunctionState | None) -> None:
@@ -256,10 +258,10 @@ class SeqmProvider(BaseProvider):
         methods) by whether they carry a warm start; each group is one batched
         calculation.  TBF requests (with gradients) and centroid requests (without) of
         the same molecule share one call: it computes the gradients of the union of
-        requested states, and every member reports only its own requested gradients.
+        requested states, and every molecule reports only its own requested gradients.
         PySEQM's fixed cost per call (~1 s on a GPU) dominates the extra backward work.
         With
-        ``return_exceptions`` a member's failure is returned in its slot instead of
+        ``return_exceptions`` a molecule's failure is returned in its slot instead of
         aborting the whole batch.
         """
         groups: dict[tuple[Any, ...], list[int]] = {}
@@ -273,26 +275,30 @@ class SeqmProvider(BaseProvider):
                     retryable=False,
                 )
             # Members with and without warm-start data are separate calls: PySEQM takes
-            # one warm start for the whole batch, and borrowing another member's would
+            # one warm start for the whole batch, and borrowing another molecule's would
             # make results depend on the batch composition.
             warm = self.warm_start and self._warm_payload(request.previous) is not None
             key = (
-                tuple(request.atomic_numbers.tolist()), str(request.device), warm,
+                tuple(request.atomic_numbers.tolist()),
+                str(request.device),
+                warm,
             )
             groups.setdefault(key, []).append(index)
         outputs: list[Any] = [None] * len(requests)
         for (numbers, _device, _warm), members in groups.items():
             group = [requests[index] for index in members]
-            for index, value in zip(members, self._evaluate_group(numbers, group)):
+            for index, value in zip(members, self._evaluate_molecules(numbers, group)):
                 if isinstance(value, ElectronicStructureError) and not return_exceptions:
                     raise value
                 outputs[index] = value
         return outputs
 
-    def _evaluate_group(
+    def _evaluate_molecules(
         self, numbers: tuple[int, ...], requests: list[ElectronicStructureRequest]
     ) -> list[ElectronicStructureResult | ElectronicStructureError]:
-        _seqm, _es, Molecule, _constants, state_overlaps, wavefunctions, build_reference = _imports()
+        _seqm, _es, Molecule, _constants, state_overlaps, wavefunctions, build_reference = (
+            _imports()
+        )
         started = time.perf_counter()
         device = requests[0].device
         parameters, engine = self._engine(numbers)
@@ -305,23 +311,28 @@ class SeqmProvider(BaseProvider):
         order = sorted(range(natom), key=lambda atom: (-numbers[atom], atom))
         order_t = torch.tensor(order, dtype=B.INDEX, device=device)
         species = z[order].to(device).repeat(count, 1)
-        coordinates = torch.stack([
-            request.geometry.index_select(0, order_t) for request in requests
-        ]) / BOHR_PER_ANGSTROM
+        coordinates = (
+            torch.stack([request.geometry.index_select(0, order_t) for request in requests])
+            / BOHR_PER_ANGSTROM
+        )
 
-        gradient_states = sorted({
-            int(state)
-            for request in requests
-            if ElectronicProperties.GRADIENTS in request.properties
-            for state in (request.gradient_states or request.states)
-        })
+        gradient_states = sorted(
+            {
+                int(state)
+                for request in requests
+                if ElectronicProperties.GRADIENTS in request.properties
+                for state in (request.gradient_states or request.states)
+            }
+        )
         # All pairs of the (small) manifold are evaluated whenever any coupling is
         # requested: state tracking may relabel requested pairs, and the extra
         # pairs reuse the same CI solution.
         wants_nacs = any(ElectronicProperties.NACS in request.properties for request in requests)
-        nac_pairs = [
-            (bra, ket) for bra in range(nstate) for ket in range(bra + 1, nstate)
-        ] if wants_nacs else []
+        nac_pairs = (
+            [(bra, ket) for bra in range(nstate) for ket in range(bra + 1, nstate)]
+            if wants_nacs
+            else []
+        )
 
         # Stored states may live on another device (restart, electronic_device).
         previous = [
@@ -333,18 +344,20 @@ class SeqmProvider(BaseProvider):
             available = [p["density"] for p in previous if p is not None and "density" in p]
             if available:
                 # PySEQM takes one guess tensor for the whole batch; members without
-                # a density of their own borrow another member's.  This makes the SCF
+                # a density of their own borrow another molecule's.  This makes the SCF
                 # start (not the converged answer) batch dependent, one reason the
                 # option is off by default.
                 filler = available[0]
-                density_guess = torch.stack([
-                    (p["density"] if p is not None and "density" in p else filler).to(device)
-                    for p in previous
-                ])
+                density_guess = torch.stack(
+                    [
+                        (p["density"] if p is not None and "density" in p else filler).to(device)
+                        for p in previous
+                    ]
+                )
 
         references = None
         if self.state_tracking:
-            # Always passed (False = untracked member): PySEQM keeps per-call options
+            # Always passed (False = untracked molecule): PySEQM keeps per-call options
             # on the engine, so omitting it would reuse the previous call's references.
             references = [
                 p["state_reference"] if p is not None and p.get("state_reference") else False
@@ -353,24 +366,42 @@ class SeqmProvider(BaseProvider):
             if self.excited_method == "cvx" and not all(references):
                 references = False  # CVX tracks all members or none (and this clears it)
         warm_start = self._stack_warm_start(previous) if self.warm_start else None
-        result, molecule = self._compute(
-            Molecule, engine, parameters, coordinates, species, gradient_states, nac_pairs,
-            density_guess, references, warm_start,
+        result, seqm_batch = self._compute(
+            Molecule,
+            engine,
+            parameters,
+            coordinates,
+            species,
+            gradient_states,
+            nac_pairs,
+            density_guess,
+            references,
+            warm_start,
         )
         not_converged = (
             torch.zeros(count, dtype=torch.bool, device=device)
-            if result.not_converged is None else result.not_converged.to(device).reshape(-1).bool()
+            if result.not_converged is None
+            else result.not_converged.to(device).reshape(-1).bool()
         )
         if density_guess is not None and bool(torch.any(not_converged)):
             # Retry the whole group from the atomic guess; a stale density from a
             # distant geometry is the usual cause of SCF failure.
-            result, molecule = self._compute(
-                Molecule, engine, parameters, coordinates, species, gradient_states, nac_pairs,
-                None, references, warm_start,
+            result, seqm_batch = self._compute(
+                Molecule,
+                engine,
+                parameters,
+                coordinates,
+                species,
+                gradient_states,
+                nac_pairs,
+                None,
+                references,
+                warm_start,
             )
             not_converged = (
                 torch.zeros(count, dtype=torch.bool, device=device)
-                if result.not_converged is None else result.not_converged.to(device).reshape(-1).bool()
+                if result.not_converged is None
+                else result.not_converged.to(device).reshape(-1).bool()
             )
         call_seconds = time.perf_counter() - started
 
@@ -385,7 +416,9 @@ class SeqmProvider(BaseProvider):
             forces = result.forces.detach()
             if forces.dim() == 3:
                 forces = forces[:, None]
-            gradients = torch.full((count, nstate, natom, 3), float("nan"), dtype=B.REAL, device=device)
+            gradients = torch.full(
+                (count, nstate, natom, 3), float("nan"), dtype=B.REAL, device=device
+            )
             gradients[:, gradient_states] = -forces[:, :, inverse] * _GRADIENT_TO_AU
 
         nacs = None
@@ -396,62 +429,73 @@ class SeqmProvider(BaseProvider):
             vectors = exc["nac_vectors"].detach()[:, :, inverse] * _NAC_TO_AU
             effective = exc.get("nac_pairs")
             pair_index = (
-                effective.tolist() if torch.is_tensor(effective)
+                effective.tolist()
+                if torch.is_tensor(effective)
                 else [[list(pair) for pair in nac_pairs]] * count
             )
-            for member in range(count):
-                for slot, (bra, ket) in enumerate(pair_index[member]):
+            for molecule in range(count):
+                for slot, (bra, ket) in enumerate(pair_index[molecule]):
                     if bra < 0 or ket < 0:
                         continue
-                    vector = vectors[member, slot].to(B.COMPLEX)
-                    nacs[member, bra, ket] = vector
-                    nacs[member, ket, bra] = -vector
-                    nac_mask[member, bra, ket] = nac_mask[member, ket, bra] = True
+                    vector = vectors[molecule, slot].to(B.COMPLEX)
+                    nacs[molecule, bra, ket] = vector
+                    nacs[molecule, ket, bra] = -vector
+                    nac_mask[molecule, bra, ket] = nac_mask[molecule, ket, bra] = True
 
         current_wavefunctions = wavefunctions(
-            exc, result.mo_coeff, molecule.nocc, exc.get("nac_phase_signs")
+            exc, result.mo_coeff, seqm_batch.nocc, exc.get("nac_phase_signs")
         )
         densities = exc.get("hf_dm", result.dm)
         multiplicities = exc.get("multiplicities")
         new_warm = [None] * count
         if self.warm_start:
             from seqm.ElectronicStructure import WARM_START_KEYS
-            for member in range(count):
-                new_warm[member] = {
-                    key: (value[member].detach() if torch.is_tensor(value) else value)
-                    for key, value in exc.items() if key in WARM_START_KEYS
+
+            for molecule in range(count):
+                new_warm[molecule] = {
+                    key: (value[molecule].detach() if torch.is_tensor(value) else value)
+                    for key, value in exc.items()
+                    if key in WARM_START_KEYS
                 }
         new_references = [None] * count
         if self.state_tracking:
-            built = build_reference(result.mo_coeff, exc, molecule)
-            new_references = [_detach_tree(built[member]) for member in range(count)]
+            built = build_reference(result.mo_coeff, exc, seqm_batch)
+            new_references = [_detach_tree(built[molecule]) for molecule in range(count)]
         state_order = exc.get("state_order")
         state_order_host = None if state_order is None else state_order[:, :nstate].tolist()
 
-        # Host copies of everything that drives per-member control flow, in one sync.
+        # Host copies of everything that drives per-molecule control flow, in one sync.
         energies_host = energies.tolist()
         multiplicity_host = None if multiplicities is None else multiplicities[:, :nstate].tolist()
         converged_host = (~not_converged).tolist()
 
         outputs: list[ElectronicStructureResult | ElectronicStructureError] = []
-        for member, request in enumerate(requests):
+        for molecule, request in enumerate(requests):
             try:
-                outputs.append(self._member_result(
-                    request, member, previous[member], energies[member],
-                    energies_host[member],
-                    None if gradients is None else gradients[member],
-                    gradient_states, nacs, nac_mask,
-                    current_wavefunctions[member],
-                    None if densities is None else densities[member],
-                    None if multiplicity_host is None else multiplicity_host[member],
-                    converged_host[member], state_overlaps,
-                    {"call_seconds": call_seconds, "batch_size": count},
-                    new_references[member],
-                    new_warm[member],
-                    None if state_order_host is None else state_order_host[member],
-                ))
-            except ElectronicStructureError as exc_member:
-                outputs.append(exc_member)
+                outputs.append(
+                    self._molecule_result(
+                        request,
+                        molecule,
+                        previous[molecule],
+                        energies[molecule],
+                        energies_host[molecule],
+                        None if gradients is None else gradients[molecule],
+                        gradient_states,
+                        nacs,
+                        nac_mask,
+                        current_wavefunctions[molecule],
+                        None if densities is None else densities[molecule],
+                        None if multiplicity_host is None else multiplicity_host[molecule],
+                        converged_host[molecule],
+                        state_overlaps,
+                        {"call_seconds": call_seconds, "batch_size": count},
+                        new_references[molecule],
+                        new_warm[molecule],
+                        None if state_order_host is None else state_order_host[molecule],
+                    )
+                )
+            except ElectronicStructureError as molecule_error:
+                outputs.append(molecule_error)
         return outputs
 
     def _warm_payload(self, previous: WavefunctionState | None) -> dict[str, Any] | None:
@@ -476,13 +520,26 @@ class SeqmProvider(BaseProvider):
         return stacked
 
     def _compute(
-        self, Molecule, engine, parameters, coordinates, species, states, nac_pairs, guess,
-        references=None, warm_start=None,
+        self,
+        Molecule,
+        engine,
+        parameters,
+        coordinates,
+        species,
+        states,
+        nac_pairs,
+        guess,
+        references=None,
+        warm_start=None,
     ):
         self.engine_calls += 1
         constants = self._constants_on(coordinates.device)
-        molecule = Molecule(
-            constants, parameters, coordinates.clone(), species, charges=self.charge,
+        seqm_batch = Molecule(
+            constants,
+            parameters,
+            coordinates.clone(),
+            species,
+            charges=self.charge,
             mult=self.mult_target if self.excited_method == "casci" else 1,
         )
         # Disable PySEQM's batch-positional cross-call tracking; continuity is
@@ -496,23 +553,24 @@ class SeqmProvider(BaseProvider):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*nac_pairs.*")
             result = engine.compute(
-                molecule,
+                seqm_batch,
                 forces=bool(states),
                 states=states if states else None,
                 nac_pairs=[list(pair) for pair in nac_pairs] if nac_pairs else None,
                 P0=guess,
                 **(
-                    {} if references is None
+                    {}
+                    if references is None
                     else {"update_excited_states": {"state_reference": references}}
                 ),
                 **({} if warm_start is None else {"warm_start": warm_start}),
             )
-        return result, molecule
+        return result, seqm_batch
 
-    def _member_result(
+    def _molecule_result(
         self,
         request: ElectronicStructureRequest,
-        member: int,
+        molecule: int,
         previous: dict[str, Any] | None,
         energies: torch.Tensor,
         energies_host: list[float],
@@ -533,9 +591,11 @@ class SeqmProvider(BaseProvider):
         nstate = len(request.states)
         if not converged:
             raise ElectronicStructureError("seqm SCF did not converge", retryable=False)
-        if multiplicities is not None and any(
-            abs(value - self.mult_target) > 1.0e-6 for value in multiplicities
-        ) and self.excited_method == "casci":
+        if (
+            multiplicities is not None
+            and any(abs(value - self.mult_target) > 1.0e-6 for value in multiplicities)
+            and self.excited_method == "casci"
+        ):
             raise ElectronicStructureError(
                 f"seqm returned non-target multiplicities {multiplicities}", retryable=False
             )
@@ -546,7 +606,9 @@ class SeqmProvider(BaseProvider):
         phases = torch.ones(nstate, dtype=B.REAL, device=energies.device)
         diagonal = None
         if previous is not None and previous.get("wavefunction") is not None:
-            overlap = state_overlaps([previous["wavefunction"]], [wavefunction])[0][:nstate, :nstate]
+            overlap = state_overlaps([previous["wavefunction"]], [wavefunction])[0][
+                :nstate, :nstate
+            ]
             diagonal_t = torch.diagonal(overlap)
             phases = torch.where(diagonal_t < 0, -1.0, 1.0).to(B.REAL)
             diagonal = diagonal_t.abs().tolist()
@@ -581,13 +643,14 @@ class SeqmProvider(BaseProvider):
         evaluated_pairs: list[list[int]] = []
         screened_pairs: list[list[int]] = []
         if nacs_all is not None and ElectronicProperties.NACS in request.properties:
-            nacs = nacs_all[member] * (phases[:, None] * phases[None, :])[..., None, None]
-            nac_mask = nac_mask_all[member].clone()
+            nacs = nacs_all[molecule] * (phases[:, None] * phases[None, :])[..., None, None]
+            nac_mask = nac_mask_all[molecule].clone()
             pairs = request.nac_pairs
             if pairs is None:
                 pairs = tuple(
-                    (bra, ket) for offset, bra in enumerate(request.states)
-                    for ket in request.states[offset + 1:]
+                    (bra, ket)
+                    for offset, bra in enumerate(request.states)
+                    for ket in request.states[offset + 1 :]
                 )
             requested = {(min(a, b), max(a, b)) for a, b in pairs}
             for bra in range(nstate):
@@ -616,7 +679,8 @@ class SeqmProvider(BaseProvider):
                 displacement = request.geometry - previous["geometry"].to(energies.device)
                 predicted = 0.5 * torch.sum(
                     (previous["gradients"].to(energies.device)[available] + gradients[available])
-                    * displacement[None], dim=(1, 2),
+                    * displacement[None],
+                    dim=(1, 2),
                 )
                 actual = energies[available] - previous["energies"].to(energies.device)[available]
                 residual_values = (actual - predicted).tolist()
@@ -631,11 +695,13 @@ class SeqmProvider(BaseProvider):
                             f"residuals={residuals}, tolerance={self.energy_gradient_tolerance}",
                             retryable=False,
                         )
-                    continuity_warnings.append({
-                        "kind": "energy_gradient_residual",
-                        "residuals": residuals,
-                        "tolerance": self.energy_gradient_tolerance,
-                    })
+                    continuity_warnings.append(
+                        {
+                            "kind": "energy_gradient_residual",
+                            "residuals": residuals,
+                            "tolerance": self.energy_gradient_tolerance,
+                        }
+                    )
 
         identifier = uuid.uuid4().hex
         payload: dict[str, Any] = {
@@ -667,8 +733,7 @@ class SeqmProvider(BaseProvider):
                 "continuity_policy": self.continuity_policy,
                 "continuity_warnings": continuity_warnings,
                 "evaluated_gradient_states": (
-                    [] if gradient_mask is None
-                    else torch.nonzero(gradient_mask).flatten().tolist()
+                    [] if gradient_mask is None else torch.nonzero(gradient_mask).flatten().tolist()
                 ),
                 "tracked_state_order": state_order,
                 "evaluated_nac_pairs": evaluated_pairs,

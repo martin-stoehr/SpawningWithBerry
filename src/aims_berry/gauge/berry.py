@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 
 import torch
@@ -43,8 +44,10 @@ def wilson_loop(overlaps: list[torch.Tensor], *, subspace: tuple[int, ...] | Non
         return 0.0
     first = B.cplx(overlaps[0])
     size = first.shape[0]
-    indices = torch.arange(size, device=first.device) if subspace is None else B.index(
-        subspace, device=first.device
+    indices = (
+        torch.arange(size, device=first.device)
+        if subspace is None
+        else B.index(subspace, device=first.device)
     )
     transport = torch.eye(len(indices), dtype=B.COMPLEX, device=first.device)
     for overlap in overlaps:
@@ -60,7 +63,7 @@ def line_integral_phase(points: torch.Tensor, connection) -> float:
     if points.shape[0] < 2:
         return 0.0
     total = 0.0
-    for start, end in zip(points[:-1], points[1:]):
+    for start, end in itertools.pairwise(points):
         midpoint = 0.5 * (start + end)
         field = B.cplx(connection(midpoint), device=points.device)
         total += float(torch.sum(field * (end - start)).real)

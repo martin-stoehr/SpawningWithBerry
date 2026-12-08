@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-import uuid
 import time
+import uuid
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -47,9 +47,7 @@ def _energy_ordered_root_phases(
             f"minimum={minimum_overlap}",
             retryable=False,
         )
-    phases = np.exp(
-        -1j * np.angle(np.where(magnitudes > 1.0e-14, diagonal, 1.0))
-    )
+    phases = np.exp(-1j * np.angle(np.where(magnitudes > 1.0e-14, diagonal, 1.0)))
     return phases, assignment, magnitudes
 
 
@@ -76,9 +74,7 @@ class PySCFProvider(BaseProvider):
         self.active_orbitals = active_orbitals
         self.state_weights = state_weights
         self.options = options or {}
-        continuity_policy = str(
-            self.options.get("continuity_policy", "error")
-        ).lower()
+        continuity_policy = str(self.options.get("continuity_policy", "error")).lower()
         if continuity_policy not in {"error", "record"}:
             raise ElectronicStructureError(
                 "PySCF continuity_policy must be 'error' or 'record'",
@@ -106,7 +102,9 @@ class PySCFProvider(BaseProvider):
         try:
             from pyscf import fci, gto, mcscf, scf
         except ImportError as exc:
-            raise ElectronicStructureError("PySCF provider requires `pip install aims-berry[pyscf]`") from exc
+            raise ElectronicStructureError(
+                "PySCF provider requires `pip install aims-berry[pyscf]`"
+            ) from exc
         return fci, gto, mcscf, scf
 
     def _previous_payload(self, previous: WavefunctionState | None) -> dict[str, Any] | None:
@@ -146,11 +144,13 @@ class PySCFProvider(BaseProvider):
                 summed = mo_coeff @ ((fock + fock.T) * 0.5) @ mo_h
                 return np.asarray((0.5 * summed, 0.5 * summed))
 
-            with lib.temporary_env(mf_grad, make_rdm1e=spin_energy_density, verbose=0):
-                with lib.temporary_env(mf_grad.base, mo_coeff=mo_coeff, mo_occ=mo_occ):
-                    return mf_grad.grad_elec(
-                        mo_coeff=mo_coeff, mo_energy=mo_energy, mo_occ=mo_occ, atmlst=atmlst
-                    )
+            with (
+                lib.temporary_env(mf_grad, make_rdm1e=spin_energy_density, verbose=0),
+                lib.temporary_env(mf_grad.base, mo_coeff=mo_coeff, mo_occ=mo_occ),
+            ):
+                return mf_grad.grad_elec(
+                    mo_coeff=mo_coeff, mo_energy=mo_energy, mo_occ=mo_occ, atmlst=atmlst
+                )
 
         return lib.temporary_env(nac_module, grad_elec_core=rohf_core)
 
@@ -161,7 +161,9 @@ class PySCFProvider(BaseProvider):
         request = request.numpy()  # PySCF is a host NumPy backend
         fci, gto, mcscf, scf = self._imports()
         molecule = gto.M(
-            atom=[(atom, tuple(position)) for atom, position in zip(request.atoms, request.geometry)],
+            atom=[
+                (atom, tuple(position)) for atom, position in zip(request.atoms, request.geometry)
+            ],
             unit="Bohr",
             basis=self.basis,
             charge=self.charge,
@@ -204,25 +206,19 @@ class PySCFProvider(BaseProvider):
                 metric = projected.conj().T @ overlap @ projected
                 eigenvalues, eigenvectors = np.linalg.eigh(metric)
                 if eigenvalues.size == 0 or float(np.min(eigenvalues)) < 1.0e-10:
-                    raise ValueError(
-                        "projected CASSCF orbital frame is linearly dependent"
-                    )
-                inverse_sqrt = (
-                    eigenvectors
-                    @ np.diag(eigenvalues ** -0.5)
-                    @ eigenvectors.conj().T
-                )
+                    raise ValueError("projected CASSCF orbital frame is linearly dependent")
+                inverse_sqrt = eigenvectors @ np.diag(eigenvalues**-0.5) @ eigenvectors.conj().T
                 initial_mos = np.real_if_close(projected @ inverse_sqrt)
                 mean_field.mo_coeff = initial_mos
-                mean_field.mo_energy = np.real_if_close(np.einsum(
-                    "pi,pq,qi->i",
-                    initial_mos.conj(),
-                    mean_field.get_hcore(),
-                    initial_mos,
-                ))
-                mean_field.mo_occ = mean_field.get_occ(
-                    mean_field.mo_energy, initial_mos
+                mean_field.mo_energy = np.real_if_close(
+                    np.einsum(
+                        "pi,pq,qi->i",
+                        initial_mos.conj(),
+                        mean_field.get_hcore(),
+                        initial_mos,
+                    )
                 )
+                mean_field.mo_occ = mean_field.get_occ(mean_field.mo_energy, initial_mos)
                 mean_field.e_tot = mean_field.energy_tot(
                     dm=mean_field.make_rdm1(initial_mos, mean_field.mo_occ)
                 )
@@ -232,9 +228,7 @@ class PySCFProvider(BaseProvider):
                     f"PySCF CASSCF orbital transport failed: {exc}",
                     retryable=False,
                 ) from exc
-            timings["orbital_transport_seconds"] = (
-                time.perf_counter() - phase_started
-            )
+            timings["orbital_transport_seconds"] = time.perf_counter() - phase_started
             timings["scf_seconds"] = 0.0
             scf_initialization = "casscf_transport"
         else:
@@ -242,9 +236,7 @@ class PySCFProvider(BaseProvider):
             mean_field.kernel()
             timings["scf_seconds"] = time.perf_counter() - phase_started
             if not mean_field.converged:
-                raise ElectronicStructureError(
-                    "PySCF SCF did not converge", retryable=True
-                )
+                raise ElectronicStructureError("PySCF SCF did not converge", retryable=True)
             initial_mos = np.asarray(mean_field.mo_coeff)
         target_spin = 0.5 * molecule.spin
         target_spin_square = float(
@@ -253,9 +245,7 @@ class PySCFProvider(BaseProvider):
         weights = self.state_weights or tuple([1.0 / len(request.states)] * len(request.states))
 
         def configured_casscf():
-            solver = mcscf.CASSCF(
-                mean_field, self.active_orbitals, self.active_electrons
-            )
+            solver = mcscf.CASSCF(mean_field, self.active_orbitals, self.active_electrons)
             solver.conv_tol = float(self.options.get("casscf_conv_tol", 1.0e-8))
             solver.max_cycle_macro = int(self.options.get("casscf_max_cycle", 50))
             solver.max_stepsize = float(
@@ -283,9 +273,7 @@ class PySCFProvider(BaseProvider):
                 initial_mos = np.asarray(mean_field.mo_coeff)
                 initial_ci = None
         guesses: list[tuple[np.ndarray, Any]] = [(initial_mos, initial_ci)]
-        external_starts = max(
-            0, int(self.options.get("multistart_external_orbitals", 0))
-        )
+        external_starts = max(0, int(self.options.get("multistart_external_orbitals", 0)))
         active_last = template.ncore + template.ncas - 1
         for offset in range(external_starts):
             external = active_last + 1 + offset
@@ -318,33 +306,41 @@ class PySCFProvider(BaseProvider):
                     and previous.get("mo_coeff") is not None
                     and previous.get("molecule") is not None
                 ):
-                    cross = gto.intor_cross(
-                        "int1e_ovlp", previous["molecule"], molecule
-                    )
+                    cross = gto.intor_cross("int1e_ovlp", previous["molecule"], molecule)
                     old_active = np.asarray(previous["mo_coeff"])[
-                        :, solver.ncore:solver.ncore + solver.ncas
+                        :, solver.ncore : solver.ncore + solver.ncas
                     ]
                     new_active = np.asarray(solver.mo_coeff)[
-                        :, solver.ncore:solver.ncore + solver.ncas
+                        :, solver.ncore : solver.ncore + solver.ncas
                     ]
                     active_overlap = old_active.conj().T @ cross @ new_active
                     candidate_active_overlap_matrices.append(active_overlap)
-                    candidate_active_overlaps.append(np.linalg.svd(
-                        active_overlap, compute_uv=False,
-                    ))
+                    candidate_active_overlaps.append(
+                        np.linalg.svd(
+                            active_overlap,
+                            compute_uv=False,
+                        )
+                    )
                     old_ci = previous.get("ci")
                     if old_ci is not None and len(old_ci) == len(solver.ci):
-                        candidate_root_overlaps.append(np.asarray([
-                            [
-                                fci.addons.overlap(
-                                    np.asarray(old), np.asarray(new),
-                                    solver.ncas, solver.nelecas,
-                                    s=active_overlap,
-                                )
-                                for new in solver.ci
-                            ]
-                            for old in old_ci
-                        ], dtype=np.complex128))
+                        candidate_root_overlaps.append(
+                            np.asarray(
+                                [
+                                    [
+                                        fci.addons.overlap(
+                                            np.asarray(old),
+                                            np.asarray(new),
+                                            solver.ncas,
+                                            solver.nelecas,
+                                            s=active_overlap,
+                                        )
+                                        for new in solver.ci
+                                    ]
+                                    for old in old_ci
+                                ],
+                                dtype=np.complex128,
+                            )
+                        )
                     else:
                         candidate_root_overlaps.append(None)
                 else:
@@ -397,9 +393,7 @@ class PySCFProvider(BaseProvider):
         active_orbital_rotation = None
         aligned_active_overlap = None
         continuity_warnings: list[dict[str, Any]] = []
-        continuity_policy = str(
-            self.options.get("continuity_policy", "error")
-        ).lower()
+        continuity_policy = str(self.options.get("continuity_policy", "error")).lower()
         transported_mo_coeff = np.asarray(casscf.mo_coeff).copy()
         transported_ci = [np.asarray(value).copy() for value in raw_ci]
         if previous is not None and previous.get("mo_coeff") is not None:
@@ -407,42 +401,48 @@ class PySCFProvider(BaseProvider):
             if previous_molecule is not None:
                 cross_overlap = gto.intor_cross("int1e_ovlp", previous_molecule, molecule)
                 old_active = np.asarray(previous["mo_coeff"])[
-                    :, casscf.ncore:casscf.ncore + casscf.ncas
+                    :, casscf.ncore : casscf.ncore + casscf.ncas
                 ]
                 new_active = np.asarray(casscf.mo_coeff)[
-                    :, casscf.ncore:casscf.ncore + casscf.ncas
+                    :, casscf.ncore : casscf.ncore + casscf.ncas
                 ]
                 active_overlap = old_active.conj().T @ cross_overlap @ new_active
-                active_space_singular_values = np.linalg.svd(
-                    active_overlap, compute_uv=False
-                )
+                active_space_singular_values = np.linalg.svd(active_overlap, compute_uv=False)
                 if previous.get("ci") is not None and len(previous["ci"]) == len(raw_ci):
                     # CI coefficient arrays are defined in their current active-
                     # orbital basis and therefore cannot be dotted directly when
                     # active-active rotations occur.  Transform the determinants
                     # through the old/new active-orbital overlap before tracking
                     # physical, energy-ordered roots.
-                    ci_coefficient_overlap = np.asarray([
+                    ci_coefficient_overlap = np.asarray(
                         [
-                            np.vdot(
-                                np.asarray(old).reshape(-1),
-                                np.asarray(new).reshape(-1),
-                            )
-                            for new in raw_ci
-                        ]
-                        for old in previous["ci"]
-                    ], dtype=np.complex128)
-                    tracking_overlap = np.asarray([
+                            [
+                                np.vdot(
+                                    np.asarray(old).reshape(-1),
+                                    np.asarray(new).reshape(-1),
+                                )
+                                for new in raw_ci
+                            ]
+                            for old in previous["ci"]
+                        ],
+                        dtype=np.complex128,
+                    )
+                    tracking_overlap = np.asarray(
                         [
-                            fci.addons.overlap(
-                                np.asarray(old), np.asarray(new),
-                                casscf.ncas, casscf.nelecas,
-                                s=active_overlap,
-                            )
-                            for new in raw_ci
-                        ]
-                        for old in previous["ci"]
-                    ], dtype=np.complex128)
+                            [
+                                fci.addons.overlap(
+                                    np.asarray(old),
+                                    np.asarray(new),
+                                    casscf.ncas,
+                                    casscf.nelecas,
+                                    s=active_overlap,
+                                )
+                                for new in raw_ci
+                            ]
+                            for old in previous["ci"]
+                        ],
+                        dtype=np.complex128,
+                    )
                     phases, assignment_suggestion, ci_root_diagonal_overlaps = (
                         _energy_ordered_root_phases(
                             tracking_overlap,
@@ -450,48 +450,43 @@ class PySCFProvider(BaseProvider):
                             enforce=continuity_policy == "error",
                         )
                     )
-                    root_minimum = float(
-                        self.options.get("ci_root_overlap_min", 0.0)
-                    )
+                    root_minimum = float(self.options.get("ci_root_overlap_min", 0.0))
                     if (
                         ci_root_diagonal_overlaps.size
                         and float(np.min(ci_root_diagonal_overlaps)) < root_minimum
                     ):
-                        continuity_warnings.append({
-                            "kind": "ci_root_overlap",
-                            "diagonal_overlaps": ci_root_diagonal_overlaps.tolist(),
-                            "assignment_suggestion": assignment_suggestion.tolist(),
-                            "minimum": root_minimum,
-                        })
+                        continuity_warnings.append(
+                            {
+                                "kind": "ci_root_overlap",
+                                "diagonal_overlaps": ci_root_diagonal_overlaps.tolist(),
+                                "assignment_suggestion": assignment_suggestion.tolist(),
+                                "minimum": root_minimum,
+                            }
+                        )
                 # Put the persisted wavefunction into the closest active-orbital
                 # gauge to the preceding call.  The CI transformation is the
                 # contragredient determinant representation of the same orbital
                 # rotation, so this changes representation but not the physical
                 # CASSCF wavefunction, energies, gradients, or NACs.
-                u_active, _singular_values, vh_active = np.linalg.svd(
-                    active_overlap
-                )
-                active_orbital_rotation = (
-                    vh_active.conj().T @ u_active.conj().T
-                )
+                u_active, _singular_values, vh_active = np.linalg.svd(active_overlap)
+                active_orbital_rotation = vh_active.conj().T @ u_active.conj().T
                 aligned_active_overlap = active_overlap @ active_orbital_rotation
-                active_slice = slice(
-                    casscf.ncore, casscf.ncore + casscf.ncas
-                )
+                active_slice = slice(casscf.ncore, casscf.ncore + casscf.ncas)
                 transported_mo_coeff[:, active_slice] = (
-                    np.asarray(casscf.mo_coeff)[:, active_slice]
-                    @ active_orbital_rotation
+                    np.asarray(casscf.mo_coeff)[:, active_slice] @ active_orbital_rotation
                 )
                 transported_ci = [
-                    np.asarray(fci.addons.transform_ci_for_orbital_rotation(
-                        value, casscf.ncas, casscf.nelecas,
-                        active_orbital_rotation,
-                    ))
+                    np.asarray(
+                        fci.addons.transform_ci_for_orbital_rotation(
+                            value,
+                            casscf.ncas,
+                            casscf.nelecas,
+                            active_orbital_rotation,
+                        )
+                    )
                     for value in raw_ci
                 ]
-                minimum_overlap = float(
-                    self.options.get("active_space_overlap_min", 0.0)
-                )
+                minimum_overlap = float(self.options.get("active_space_overlap_min", 0.0))
                 if (
                     active_space_singular_values.size
                     and active_space_singular_values.min() < minimum_overlap
@@ -515,9 +510,7 @@ class PySCFProvider(BaseProvider):
         gradient_mask = None
         gradient_timings: dict[str, float] = {}
         if ElectronicProperties.GRADIENTS in request.properties:
-            gradients = np.full(
-                (len(request.states), len(request.atoms), 3), np.nan, dtype=float
-            )
+            gradients = np.full((len(request.states), len(request.atoms), 3), np.nan, dtype=float)
             gradient_mask = np.zeros(len(request.states), dtype=bool)
             for state in request.gradient_states or request.states:
                 position = request.states.index(state)
@@ -543,8 +536,9 @@ class PySCFProvider(BaseProvider):
             pairs = request.nac_pairs
             if pairs is None:
                 pairs = tuple(
-                    (bra, ket) for offset, bra in enumerate(request.states)
-                    for ket in request.states[offset + 1:]
+                    (bra, ket)
+                    for offset, bra in enumerate(request.states)
+                    for ket in request.states[offset + 1 :]
                 )
             with self._rohf_nac_context(casscf):
                 for bra, ket in pairs:
@@ -586,10 +580,11 @@ class PySCFProvider(BaseProvider):
                     axis=(1, 2),
                 )
                 energy_gradient_residuals[available] = actual_change[available] - predicted_change
-            tolerance = float(
-                self.options.get("energy_gradient_consistency_tolerance", np.inf)
-            )
-            if np.any(available) and np.max(np.abs(energy_gradient_residuals[available])) > tolerance:
+            tolerance = float(self.options.get("energy_gradient_consistency_tolerance", np.inf))
+            if (
+                np.any(available)
+                and np.max(np.abs(energy_gradient_residuals[available])) > tolerance
+            ):
                 warning = {
                     "kind": "energy_gradient_residual",
                     "residuals": energy_gradient_residuals.tolist(),
@@ -615,16 +610,19 @@ class PySCFProvider(BaseProvider):
             and previous.get("ci") is not None
             and len(previous["ci"]) == len(ordered_ci)
         ):
-            aligned_ci_coefficient_overlap = np.asarray([
+            aligned_ci_coefficient_overlap = np.asarray(
                 [
-                    np.vdot(
-                        np.asarray(old).reshape(-1),
-                        np.asarray(new).reshape(-1),
-                    )
-                    for new in ordered_ci
-                ]
-                for old in previous["ci"]
-            ], dtype=np.complex128)
+                    [
+                        np.vdot(
+                            np.asarray(old).reshape(-1),
+                            np.asarray(new).reshape(-1),
+                        )
+                        for new in ordered_ci
+                    ]
+                    for old in previous["ci"]
+                ],
+                dtype=np.complex128,
+            )
         payload = {
             "mo_coeff": transported_mo_coeff,
             "ci": ordered_ci,
@@ -643,7 +641,8 @@ class PySCFProvider(BaseProvider):
             nac_mask=nac_mask,
             wavefunction=WavefunctionState(identifier, payload),
             metadata={
-                "provider": "pyscf", "pyscf_converged": True,
+                "provider": "pyscf",
+                "pyscf_converged": True,
                 "scf_initialization": scf_initialization,
                 "state_permutation": permutation.tolist(),
                 "root_assignment_suggestion": assignment_suggestion.tolist(),
@@ -665,9 +664,9 @@ class PySCFProvider(BaseProvider):
                 "spin_squares": spin_squares[permutation].tolist(),
                 "target_spin_square": target_spin_square,
                 "evaluated_gradient_states": (
-                    [] if gradient_mask is None else [
-                        int(request.states[index]) for index in np.flatnonzero(gradient_mask)
-                    ]
+                    []
+                    if gradient_mask is None
+                    else [int(request.states[index]) for index in np.flatnonzero(gradient_mask)]
                 ),
                 "evaluated_nac_pairs": evaluated_nac_pairs,
                 "screened_nac_pairs": screened_nac_pairs,
@@ -682,7 +681,8 @@ class PySCFProvider(BaseProvider):
         states = self._states
         if self._checkpoint_references is not None:
             states = {
-                identifier: state for identifier, state in states.items()
+                identifier: state
+                for identifier, state in states.items()
                 if identifier in self._checkpoint_references
             }
         for identifier, state in states.items():
@@ -697,12 +697,12 @@ class PySCFProvider(BaseProvider):
                 molecule_dump=np.asarray(molecule_dump),
                 energies=state.get("energies", np.asarray([])),
                 gradients=(
-                    state["gradients"]
-                    if state.get("gradients") is not None else np.asarray([])
+                    state["gradients"] if state.get("gradients") is not None else np.asarray([])
                 ),
                 gradient_mask=(
                     state["gradient_mask"]
-                    if state.get("gradient_mask") is not None else np.asarray([])
+                    if state.get("gradient_mask") is not None
+                    else np.asarray([])
                 ),
             )
             manifest[identifier] = filename
@@ -724,14 +724,19 @@ class PySCFProvider(BaseProvider):
             molecule_dump = str(archive["molecule_dump"]) if "molecule_dump" in archive else ""
             self._states[identifier] = {
                 "mo_coeff": archive["mo_coeff"],
-                "ci": [value for value in archive["ci"]],
+                "ci": list(archive["ci"]),
                 "geometry": archive["geometry"],
                 "molecule": gto.loads(molecule_dump) if gto is not None and molecule_dump else None,
-                "energies": archive["energies"] if "energies" in archive and archive["energies"].size else None,
-                "gradients": archive["gradients"] if "gradients" in archive and archive["gradients"].size else None,
+                "energies": archive["energies"]
+                if "energies" in archive and archive["energies"].size
+                else None,
+                "gradients": archive["gradients"]
+                if "gradients" in archive and archive["gradients"].size
+                else None,
                 "gradient_mask": (
                     archive["gradient_mask"]
-                    if "gradient_mask" in archive and archive["gradient_mask"].size else None
+                    if "gradient_mask" in archive and archive["gradient_mask"].size
+                    else None
                 ),
             }
 

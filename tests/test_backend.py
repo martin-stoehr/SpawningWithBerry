@@ -59,7 +59,7 @@ def test_assignment_is_optimal(size):
 
 def test_assignment_prefers_identity_on_ties():
     assert B.maximum_assignment(B.real(np.ones((3, 3)))).tolist() == [0, 1, 2]
-    assert list(itertools.permutations(range(2)))[0] == (0, 1)
+    assert next(itertools.permutations(range(2))) == (0, 1)
 
 
 def test_frozen_generator_exponential_matches_dense_runge_kutta():
@@ -83,8 +83,11 @@ def test_frozen_generator_exponential_matches_dense_runge_kutta():
     effective = hamiltonian - reference * overlap - 1j * tau
     generator = -1j * sinv @ effective
     solution = solve_ivp(
-        lambda _t, y: generator @ y, (0.0, 0.7), coefficients.astype(complex),
-        rtol=1e-12, atol=1e-14,
+        lambda _t, y: generator @ y,
+        (0.0, 0.7),
+        coefficients.astype(complex),
+        rtol=1e-12,
+        atol=1e-14,
     )
     expected = np.exp(-1j * reference * 0.7) * solution.y[:, -1]
     assert np.allclose(propagated, expected, atol=1e-10)

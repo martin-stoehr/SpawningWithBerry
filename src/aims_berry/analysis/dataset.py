@@ -12,7 +12,6 @@ import numpy as np
 
 from ..config import AU_TIME_PER_FS, BOHR_PER_ANGSTROM
 
-
 HARTREE_TO_EV = 27.211386245988
 
 
@@ -48,41 +47,71 @@ class RunDataset:
                     continue
                 group = handle["steps"][name]
                 frame = {
-                    "step": int(name), "time": float(group.attrs["time"]),
-                    "positions": group["positions"][...], "states": group["states"][...],
-                    "momenta": group["momenta"][...], "amplitudes": group["amplitudes"][...],
-                    "labels": [x.decode() if isinstance(x, bytes) else str(x) for x in group["labels"][...]],
-                    "energies": group["energies"][...], "populations": group["populations"][...],
+                    "step": int(name),
+                    "time": float(group.attrs["time"]),
+                    "positions": group["positions"][...],
+                    "states": group["states"][...],
+                    "momenta": group["momenta"][...],
+                    "amplitudes": group["amplitudes"][...],
+                    "labels": [
+                        x.decode() if isinstance(x, bytes) else str(x) for x in group["labels"][...]
+                    ],
+                    "energies": group["energies"][...],
+                    "populations": group["populations"][...],
                 }
                 for key in (
-                    "classical_kinetic_energy", "classical_potential_energy",
-                    "classical_total_energy", "classical_reference_energy",
-                    "classical_energy_drift", "projected_couplings",
+                    "classical_kinetic_energy",
+                    "classical_potential_energy",
+                    "classical_total_energy",
+                    "classical_reference_energy",
+                    "classical_energy_drift",
+                    "projected_couplings",
                     "retained_overlap_eigenvalues",
                 ):
                     if key in group:
                         frame[key] = group[key][...]
                 for key in (
-                    "metric_norm", "quantum_energy", "quantum_substeps",
-                    "quantum_energy_reference", "quantum_energy_drift",
-                    "raw_norm_before", "raw_norm_after",
-                    "quantum_convergence_error", "metric_compatibility_residual",
-                    "hamiltonian_hermiticity_residual", "state_population_sum",
+                    "metric_norm",
+                    "quantum_energy",
+                    "quantum_substeps",
+                    "quantum_energy_reference",
+                    "quantum_energy_drift",
+                    "raw_norm_before",
+                    "raw_norm_after",
+                    "quantum_convergence_error",
+                    "metric_compatibility_residual",
+                    "hamiltonian_hermiticity_residual",
+                    "state_population_sum",
                     "regularization_threshold",
-                    "nuclear_time_step", "total_tbf_pairs", "active_tbf_pairs",
-                    "screened_tbf_pairs", "electronic_calls", "electronic_seconds",
-                    "tbf_electronic_calls", "centroid_electronic_calls",
-                    "scf_seconds", "casscf_seconds", "gradient_seconds", "nac_seconds",
-                    "gradient_evaluations", "nac_evaluations",
-                    "nac_pairs_screened_by_gap", "centroid_cache_hits",
-                    "replay_seconds", "checkpoint_count", "checkpoint_seconds",
-                    "peak_rss_bytes", "cpu_seconds",
+                    "nuclear_time_step",
+                    "total_tbf_pairs",
+                    "active_tbf_pairs",
+                    "screened_tbf_pairs",
+                    "electronic_calls",
+                    "electronic_seconds",
+                    "tbf_electronic_calls",
+                    "centroid_electronic_calls",
+                    "scf_seconds",
+                    "casscf_seconds",
+                    "gradient_seconds",
+                    "nac_seconds",
+                    "gradient_evaluations",
+                    "nac_evaluations",
+                    "nac_pairs_screened_by_gap",
+                    "centroid_cache_hits",
+                    "replay_seconds",
+                    "checkpoint_count",
+                    "checkpoint_seconds",
+                    "peak_rss_bytes",
+                    "cpu_seconds",
                 ):
                     if key in group.attrs:
                         frame[key] = group.attrs[key]
                 yield frame
 
-    def select(self, *, states: tuple[int, ...] | None = None, labels: tuple[str, ...] | None = None):
+    def select(
+        self, *, states: tuple[int, ...] | None = None, labels: tuple[str, ...] | None = None
+    ):
         """Yield history frames restricted to selected TBF states and/or labels."""
         for step in self.steps():
             mask = np.ones(len(step["states"]), dtype=bool)
@@ -118,7 +147,9 @@ class RunDataset:
                 series[label].append((step["time"], function(geometry, *atoms)))
         return {label: np.asarray(values) for label, values in series.items()}
 
-    def energy_gap(self, lower: int = 0, upper: int = 1, trajectory_label: str | None = None) -> np.ndarray:
+    def energy_gap(
+        self, lower: int = 0, upper: int = 1, trajectory_label: str | None = None
+    ) -> np.ndarray:
         values = []
         for step in self.steps():
             index = 0 if trajectory_label is None else step["labels"].index(trajectory_label)
@@ -135,40 +166,63 @@ class RunDataset:
         for step in self.steps():
             gap = (
                 float(np.nanmin(np.abs(step["energies"][:, 1] - step["energies"][:, 0])))
-                if step["energies"].shape[1] > 1 else np.nan
+                if step["energies"].shape[1] > 1
+                else np.nan
             )
             couplings = step.get("projected_couplings")
             maximum_coupling = (
                 float(np.nanmax(np.abs(couplings)))
-                if couplings is not None and np.any(np.isfinite(couplings)) else np.nan
+                if couplings is not None and np.any(np.isfinite(couplings))
+                else np.nan
             )
-            rows.append((
-                step["time"], step.get("metric_norm", np.nan),
-                step.get("raw_norm_before", np.nan), step.get("raw_norm_after", np.nan),
-                step.get("quantum_substeps", np.nan),
-                step.get("quantum_convergence_error", np.nan),
-                step.get("metric_compatibility_residual", np.nan), gap,
-                maximum_coupling, len(step["states"]),
-                step.get("quantum_energy", np.nan),
-            ))
+            rows.append(
+                (
+                    step["time"],
+                    step.get("metric_norm", np.nan),
+                    step.get("raw_norm_before", np.nan),
+                    step.get("raw_norm_after", np.nan),
+                    step.get("quantum_substeps", np.nan),
+                    step.get("quantum_convergence_error", np.nan),
+                    step.get("metric_compatibility_residual", np.nan),
+                    gap,
+                    maximum_coupling,
+                    len(step["states"]),
+                    step.get("quantum_energy", np.nan),
+                )
+            )
         return np.asarray(rows)
 
     def performance_diagnostics(self) -> np.ndarray:
         """Return cumulative electronic work, sparsity, timing, and memory telemetry."""
         fields = (
-            "nuclear_time_step", "total_tbf_pairs", "active_tbf_pairs",
-            "screened_tbf_pairs", "electronic_calls", "electronic_seconds",
-            "tbf_electronic_calls", "centroid_electronic_calls",
-            "scf_seconds", "casscf_seconds", "gradient_seconds", "nac_seconds",
-            "gradient_evaluations", "nac_evaluations",
-            "nac_pairs_screened_by_gap", "centroid_cache_hits",
-            "replay_seconds", "checkpoint_count", "checkpoint_seconds",
-            "peak_rss_bytes", "cpu_seconds",
+            "nuclear_time_step",
+            "total_tbf_pairs",
+            "active_tbf_pairs",
+            "screened_tbf_pairs",
+            "electronic_calls",
+            "electronic_seconds",
+            "tbf_electronic_calls",
+            "centroid_electronic_calls",
+            "scf_seconds",
+            "casscf_seconds",
+            "gradient_seconds",
+            "nac_seconds",
+            "gradient_evaluations",
+            "nac_evaluations",
+            "nac_pairs_screened_by_gap",
+            "centroid_cache_hits",
+            "replay_seconds",
+            "checkpoint_count",
+            "checkpoint_seconds",
+            "peak_rss_bytes",
+            "cpu_seconds",
         )
-        return np.asarray([
-            (step["time"], *(step.get(field, np.nan) for field in fields))
-            for step in self.steps()
-        ])
+        return np.asarray(
+            [
+                (step["time"], *(step.get(field, np.nan) for field in fields))
+                for step in self.steps()
+            ]
+        )
 
     def events(self) -> list[dict]:
         """Return the cumulative event log from the last committed frame."""
@@ -192,7 +246,8 @@ class RunDataset:
         classical = self.classical_energies()
         classical_drifts = [
             float(np.max(np.abs(values[:, 3] - values[0, 3])))
-            for values in classical.values() if len(values)
+            for values in classical.values()
+            if len(values)
         ]
         spawns = [event for event in self.events() if event.get("kind") == "spawn"]
         return {
@@ -200,9 +255,10 @@ class RunDataset:
             "final_time_au": float(frames[-1]["time"]),
             "final_time_fs": float(frames[-1]["time"] / AU_TIME_PER_FS),
             "initial_excitation_ev": float(
-                (frames[0]["energies"][0, 1] - frames[0]["energies"][0, 0])
-                * HARTREE_TO_EV
-            ) if frames[0]["energies"].shape[1] > 1 else None,
+                (frames[0]["energies"][0, 1] - frames[0]["energies"][0, 0]) * HARTREE_TO_EV
+            )
+            if frames[0]["energies"].shape[1] > 1
+            else None,
             "final_state_populations": populations[-1, 1:].tolist(),
             "minimum_gap_hartree": float(np.nanmin(gaps[:, 1])),
             "minimum_gap_ev": float(np.nanmin(gaps[:, 1]) * HARTREE_TO_EV),
@@ -222,9 +278,7 @@ class RunDataset:
             ),
         }
 
-    def ethylene_spawn_geometries(
-        self, *, migration_cutoff_angstrom: float = 1.6
-    ) -> list[dict]:
+    def ethylene_spawn_geometries(self, *, migration_cutoff_angstrom: float = 1.6) -> list[dict]:
         """Classify accepted spawn geometries with a documented operational rule.
 
         A short cross-carbon C--H contact is labelled ethylidene-like; remaining
@@ -242,22 +296,26 @@ class RunDataset:
             index = frame["labels"].index(label) if label in frame["labels"] else 0
             geometry = frame["positions"][index] / BOHR_PER_ANGSTROM
             cross = [
-                bond(geometry, 0, 4), bond(geometry, 0, 5),
-                bond(geometry, 1, 2), bond(geometry, 1, 3),
+                bond(geometry, 0, 4),
+                bond(geometry, 0, 5),
+                bond(geometry, 1, 2),
+                bond(geometry, 1, 3),
             ]
             minimum = float(min(cross))
-            output.append({
-                "time_au": float(event["time"]),
-                "time_fs": float(event["time"] / AU_TIME_PER_FS),
-                "parent": label,
-                "child": event.get("child"),
-                "minimum_cross_carbon_ch_angstrom": minimum,
-                "classification": (
-                    "ethylidene-like"
-                    if minimum < migration_cutoff_angstrom
-                    else "twisted-pyramidalized"
-                ),
-            })
+            output.append(
+                {
+                    "time_au": float(event["time"]),
+                    "time_fs": float(event["time"] / AU_TIME_PER_FS),
+                    "parent": label,
+                    "child": event.get("child"),
+                    "minimum_cross_carbon_ch_angstrom": minimum,
+                    "classification": (
+                        "ethylidene-like"
+                        if minimum < migration_cutoff_angstrom
+                        else "twisted-pyramidalized"
+                    ),
+                }
+            )
         return output
 
     def classical_energies(self) -> dict[str, np.ndarray]:
@@ -266,11 +324,14 @@ class RunDataset:
             if "classical_total_energy" not in step:
                 continue
             for index, label in enumerate(step["labels"]):
-                series[label].append((
-                    step["time"], step["classical_kinetic_energy"][index],
-                    step["classical_potential_energy"][index],
-                    step["classical_total_energy"][index],
-                ))
+                series[label].append(
+                    (
+                        step["time"],
+                        step["classical_kinetic_energy"][index],
+                        step["classical_potential_energy"][index],
+                        step["classical_total_energy"][index],
+                    )
+                )
         return {label: np.asarray(values) for label, values in series.items()}
 
     def absolute_energies(self) -> dict[str, np.ndarray]:
@@ -295,17 +356,24 @@ class RunDataset:
                         step["classical_total_energy"] - reference,
                     )[index]
                 )
-                series[label].append((
-                    float(step["time"]), float(step["states"][index]),
-                    *np.asarray(step["energies"][index], dtype=float).tolist(),
-                    float(step["classical_kinetic_energy"][index]),
-                    float(step["classical_potential_energy"][index]),
-                    total, reference, drift,
-                ))
+                series[label].append(
+                    (
+                        float(step["time"]),
+                        float(step["states"][index]),
+                        *np.asarray(step["energies"][index], dtype=float).tolist(),
+                        float(step["classical_kinetic_energy"][index]),
+                        float(step["classical_potential_energy"][index]),
+                        total,
+                        reference,
+                        drift,
+                    )
+                )
         return {label: np.asarray(values) for label, values in series.items()}
 
     @staticmethod
-    def ensemble_populations(paths: list[str | Path], state: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    def ensemble_populations(
+        paths: list[str | Path], state: int = 1
+    ) -> tuple[np.ndarray, np.ndarray]:
         runs = [RunDataset(path).populations() for path in paths]
         start = max(run[:, 0].min() for run in runs)
         stop = min(run[:, 0].max() for run in runs)
@@ -328,6 +396,7 @@ def analyze_run(path: str | Path, output_directory: str | Path, observables=()) 
     with h5py.File(path, "r") as handle:
         if "steps" not in handle and "sim/qm_amplitudes" in handle:
             from .pyspawn import analyze_pyspawn_reference
+
             return analyze_pyspawn_reference(path, output_directory)
     try:
         import matplotlib.pyplot as plt
@@ -350,9 +419,7 @@ def analyze_run(path: str | Path, output_directory: str | Path, observables=()) 
         products.append(target)
         for label, values in series.items():
             csv_target = output / f"{observable.name}-{label}.csv"
-            dataset.export_csv(
-                csv_target, values, ("time_au", observable.kind)
-            )
+            dataset.export_csv(csv_target, values, ("time_au", observable.kind))
             products.append(csv_target)
     first = next(dataset.steps())
     if first["energies"].shape[1] >= 2:
@@ -375,12 +442,23 @@ def analyze_run(path: str | Path, output_directory: str | Path, observables=()) 
     figure.savefig(target, dpi=160, bbox_inches="tight")
     plt.close(figure)
     products.append(target)
-    dataset.export_csv(output / "populations.csv", populations, tuple(["time_au"] + [f"state_{i}" for i in range(populations.shape[1] - 1)]))
+    dataset.export_csv(
+        output / "populations.csv",
+        populations,
+        tuple(["time_au"] + [f"state_{i}" for i in range(populations.shape[1] - 1)]),
+    )
     diagnostics = dataset.diagnostics()
     diagnostic_headers = (
-        "time_au", "metric_norm", "raw_norm_before", "raw_norm_after",
-        "quantum_substeps", "coefficient_error", "metric_residual",
-        "minimum_gap_hartree", "maximum_projected_coupling", "tbf_count",
+        "time_au",
+        "metric_norm",
+        "raw_norm_before",
+        "raw_norm_after",
+        "quantum_substeps",
+        "coefficient_error",
+        "metric_residual",
+        "minimum_gap_hartree",
+        "maximum_projected_coupling",
+        "tbf_count",
         "quantum_energy_hartree",
     )
     diagnostic_csv = dataset.export_csv(
@@ -389,29 +467,45 @@ def analyze_run(path: str | Path, output_directory: str | Path, observables=()) 
     products.append(diagnostic_csv)
     performance = dataset.performance_diagnostics()
     performance_headers = (
-        "time_au", "nuclear_time_step_au", "total_tbf_pairs",
-        "active_tbf_pairs", "screened_tbf_pairs", "electronic_calls",
-        "electronic_seconds", "tbf_electronic_calls", "centroid_electronic_calls",
-        "scf_seconds", "casscf_seconds", "gradient_seconds", "nac_seconds",
-        "gradient_evaluations", "nac_evaluations",
-        "nac_pairs_screened_by_gap", "centroid_cache_hits", "replay_seconds",
-        "checkpoint_count", "checkpoint_seconds", "peak_rss_bytes", "cpu_seconds",
+        "time_au",
+        "nuclear_time_step_au",
+        "total_tbf_pairs",
+        "active_tbf_pairs",
+        "screened_tbf_pairs",
+        "electronic_calls",
+        "electronic_seconds",
+        "tbf_electronic_calls",
+        "centroid_electronic_calls",
+        "scf_seconds",
+        "casscf_seconds",
+        "gradient_seconds",
+        "nac_seconds",
+        "gradient_evaluations",
+        "nac_evaluations",
+        "nac_pairs_screened_by_gap",
+        "centroid_cache_hits",
+        "replay_seconds",
+        "checkpoint_count",
+        "checkpoint_seconds",
+        "peak_rss_bytes",
+        "cpu_seconds",
     )
-    products.append(dataset.export_csv(
-        output / "performance_diagnostics.csv", performance, performance_headers
-    ))
+    products.append(
+        dataset.export_csv(output / "performance_diagnostics.csv", performance, performance_headers)
+    )
     summary = dataset.summary()
     summary["ethylene_spawn_geometries"] = (
-        dataset.ethylene_spawn_geometries()
-        if first["positions"].shape[1] == 6 else []
+        dataset.ethylene_spawn_geometries() if first["positions"].shape[1] == 6 else []
     )
     summary_path = output / "run_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     products.append(summary_path)
     if diagnostics.size:
         panels = (
-            (1, "Metric norm"), (4, "Quantum substeps"),
-            (8, "Projected coupling"), (9, "TBF count"),
+            (1, "Metric norm"),
+            (4, "Quantum substeps"),
+            (8, "Projected coupling"),
+            (9, "TBF count"),
         )
         figure, axes = plt.subplots(len(panels), 1, sharex=True, figsize=(7, 8))
         for axis, (column, label) in zip(axes, panels):
@@ -428,23 +522,28 @@ def analyze_run(path: str | Path, output_directory: str | Path, observables=()) 
         plt.close(figure)
         products.append(target)
     for label, values in dataset.classical_energies().items():
-        products.append(dataset.export_csv(
-            output / f"classical_energy-{label}.csv",
-            values,
-            ("time_au", "kinetic_hartree", "potential_hartree", "total_hartree"),
-        ))
+        products.append(
+            dataset.export_csv(
+                output / f"classical_energy-{label}.csv",
+                values,
+                ("time_au", "kinetic_hartree", "potential_hartree", "total_hartree"),
+            )
+        )
     absolute = dataset.absolute_energies()
     if absolute:
         num_states = next(iter(absolute.values())).shape[1] - 7
         headers = (
-            "time_au", "active_state",
+            "time_au",
+            "active_state",
             *(f"electronic_state_{state}_hartree" for state in range(num_states)),
-            "kinetic_hartree", "active_potential_hartree",
-            "classical_total_hartree", "classical_reference_hartree",
+            "kinetic_hartree",
+            "active_potential_hartree",
+            "classical_total_hartree",
+            "classical_reference_hartree",
             "classical_drift_hartree",
         )
         for label, values in absolute.items():
-            products.append(dataset.export_csv(
-                output / f"absolute_energies-{label}.csv", values, headers
-            ))
+            products.append(
+                dataset.export_csv(output / f"absolute_energies-{label}.csv", values, headers)
+            )
     return products

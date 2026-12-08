@@ -59,23 +59,17 @@ class HDF5Writer:
                         f"history atoms {stored_atoms} do not match input atoms {self.atoms}"
                     )
             else:
-                handle.create_dataset(
-                    "atoms", data=np.asarray(self.atoms, dtype=strings)
-                )
+                handle.create_dataset("atoms", data=np.asarray(self.atoms, dtype=strings))
             steps = handle.require_group("steps")
             handle.require_group("replay")
             if "committed_through" not in steps.attrs:
-                steps.attrs["committed_through"] = max(
-                    (int(name) for name in steps), default=-1
-                )
+                steps.attrs["committed_through"] = max((int(name) for name in steps), default=-1)
         if self.xyz_root is not None:
             export_xyz_history(self.path, self.xyz_root)
         if self.readable_root is not None:
             export_readable_history(self.path, self.readable_root)
 
-    def begin_replay(
-        self, window: str, *, entry_step: int, frontier_step: int
-    ) -> None:
+    def begin_replay(self, window: str, *, entry_step: int, frontier_step: int) -> None:
         """Start or resume an isolated replay-history transaction."""
 
         self.replay_window = str(window)
@@ -86,7 +80,7 @@ class HDF5Writer:
             root.require_group("steps")
             superseded = root.require_group("superseded_steps")
             canonical = handle["steps"]
-            for name in sorted(list(canonical)):
+            for name in sorted(canonical):
                 if int(name) <= int(entry_step):
                     continue
                 if name in superseded:
@@ -162,30 +156,39 @@ class HDF5Writer:
             group.create_dataset("momenta", data=np.asarray([t.momenta for t in trajectories]))
             group.create_dataset("widths", data=np.asarray([t.widths for t in trajectories]))
             group.create_dataset("masses", data=np.asarray([t.masses for t in trajectories]))
-            group.create_dataset("states", data=np.asarray([t.state for t in trajectories], dtype=int))
+            group.create_dataset(
+                "states", data=np.asarray([t.state for t in trajectories], dtype=int)
+            )
             strings = h5py.string_dtype("utf-8")
-            group.create_dataset("labels", data=np.asarray([t.label for t in trajectories], dtype=strings))
-            group.create_dataset("ids", data=np.asarray([t.identifier for t in trajectories], dtype=strings))
-            group.create_dataset("parents", data=np.asarray([t.parent_id or "" for t in trajectories], dtype=strings))
+            group.create_dataset(
+                "labels", data=np.asarray([t.label for t in trajectories], dtype=strings)
+            )
+            group.create_dataset(
+                "ids", data=np.asarray([t.identifier for t in trajectories], dtype=strings)
+            )
+            group.create_dataset(
+                "parents", data=np.asarray([t.parent_id or "" for t in trajectories], dtype=strings)
+            )
             group.create_dataset("amplitudes", data=amplitudes)
             group.create_dataset(
                 "populations", data=B.to_numpy(state.populations(num_states=num_states))
             )
             group.attrs["metric_norm"] = (
                 float(np.real(np.vdot(amplitudes, overlap_matrix @ amplitudes)))
-                if overlap_matrix is not None else float(np.vdot(amplitudes, amplitudes).real)
+                if overlap_matrix is not None
+                else float(np.vdot(amplitudes, amplitudes).real)
             )
             energies = np.full((len(trajectories), num_states), np.nan)
-            gradients = np.full((len(trajectories), num_states, trajectories[0].positions.shape[0], 3), np.nan)
+            gradients = np.full(
+                (len(trajectories), num_states, trajectories[0].positions.shape[0], 3), np.nan
+            )
             nacs = np.full(
                 (len(trajectories), num_states, num_states, trajectories[0].positions.shape[0], 3),
                 np.nan + 0j,
             )
             gradient_masks = np.zeros((len(trajectories), num_states), dtype=bool)
             nac_masks = np.zeros((len(trajectories), num_states, num_states), dtype=bool)
-            state_overlaps = np.full(
-                (len(trajectories), num_states, num_states), np.nan + 0j
-            )
+            state_overlaps = np.full((len(trajectories), num_states, num_states), np.nan + 0j)
             for index, trajectory in enumerate(trajectories):
                 if trajectory.electronic is not None:
                     energies[index] = trajectory.electronic.energies
@@ -204,30 +207,29 @@ class HDF5Writer:
             group.create_dataset("nac_mask", data=nac_masks)
             group.create_dataset("state_overlaps", data=state_overlaps)
             velocities = np.asarray([t.momenta / t.masses for t in trajectories])
-            kinetic = np.asarray([
-                np.sum(t.momenta * t.momenta / (2.0 * t.masses)) for t in trajectories
-            ])
-            potential = np.asarray([
-                energies[index, trajectory.state]
-                for index, trajectory in enumerate(trajectories)
-            ])
+            kinetic = np.asarray(
+                [np.sum(t.momenta * t.momenta / (2.0 * t.masses)) for t in trajectories]
+            )
+            potential = np.asarray(
+                [energies[index, trajectory.state] for index, trajectory in enumerate(trajectories)]
+            )
             group.create_dataset("classical_kinetic_energy", data=kinetic)
             group.create_dataset("classical_potential_energy", data=potential)
             group.create_dataset("classical_total_energy", data=kinetic + potential)
-            references = np.asarray([
-                (
-                    classical_energy_references.get(
-                        trajectory.identifier, kinetic[index] + potential[index]
+            references = np.asarray(
+                [
+                    (
+                        classical_energy_references.get(
+                            trajectory.identifier, kinetic[index] + potential[index]
+                        )
+                        if classical_energy_references is not None
+                        else kinetic[index] + potential[index]
                     )
-                    if classical_energy_references is not None
-                    else kinetic[index] + potential[index]
-                )
-                for index, trajectory in enumerate(trajectories)
-            ])
-            group.create_dataset("classical_reference_energy", data=references)
-            group.create_dataset(
-                "classical_energy_drift", data=kinetic + potential - references
+                    for index, trajectory in enumerate(trajectories)
+                ]
             )
+            group.create_dataset("classical_reference_energy", data=references)
+            group.create_dataset("classical_energy_drift", data=kinetic + potential - references)
             projected = np.full((len(trajectories), num_states), np.nan + 0j)
             for index, trajectory in enumerate(trajectories):
                 if trajectory.electronic is None or trajectory.electronic.nacs is None:
@@ -254,9 +256,9 @@ class HDF5Writer:
                 group.create_dataset("S", data=overlap_matrix)
                 group.create_dataset("Sdot", data=B.to_numpy(state.matrices.sdot))
                 denominator = np.vdot(amplitudes, overlap_matrix @ amplitudes)
-                quantum_energy = float(np.real(
-                    np.vdot(amplitudes, hamiltonian @ amplitudes) / denominator
-                ))
+                quantum_energy = float(
+                    np.real(np.vdot(amplitudes, hamiltonian @ amplitudes) / denominator)
+                )
                 reference = (
                     quantum_energy
                     if quantum_energy_reference is None
@@ -324,7 +326,12 @@ class _HostTrajectory:
 class _HostElectronic:
     def __init__(self, result) -> None:
         for name in (
-            "energies", "gradients", "gradient_mask", "nacs", "nac_mask", "state_overlaps",
+            "energies",
+            "gradients",
+            "gradient_mask",
+            "nacs",
+            "nac_mask",
+            "state_overlaps",
         ):
             setattr(self, name, B.to_numpy(getattr(result, name)))
         self.metadata = result.metadata
@@ -345,8 +352,7 @@ def _text(value: Any) -> str:
 
 def _safe_filename(value: str) -> str:
     safe = "".join(
-        character if character.isalnum() or character in "-_." else "_"
-        for character in value
+        character if character.isalnum() or character in "-_." else "_" for character in value
     ).strip(".")
     return safe or "tbf"
 
@@ -371,8 +377,7 @@ def _write_xyz_step(
         ):
             if positions.shape != (len(atoms), 3):
                 raise ValueError(
-                    f"XYZ positions must have shape ({len(atoms)}, 3), "
-                    f"got {positions.shape}"
+                    f"XYZ positions must have shape ({len(atoms)}, 3), got {positions.shape}"
                 )
             name = f"tbf-{index:04d}-{_safe_filename(label)}.xyz"
             lines = [
@@ -384,8 +389,7 @@ def _write_xyz_step(
             ]
             for atom, coordinate in zip(atoms, positions / BOHR_PER_ANGSTROM, strict=True):
                 lines.append(
-                    f"{atom:<3s} {coordinate[0]: .12f} "
-                    f"{coordinate[1]: .12f} {coordinate[2]: .12f}"
+                    f"{atom:<3s} {coordinate[0]: .12f} {coordinate[1]: .12f} {coordinate[2]: .12f}"
                 )
             (temporary / name).write_text("\n".join(lines) + "\n")
         if target.exists():
@@ -417,9 +421,7 @@ def export_xyz_history(
             atoms = read_xyz(config["geometry"], config.get("geometry_units", "angstrom"))[0]
         steps = handle["steps"]
         committed = int(steps.attrs.get("committed_through", -1))
-        names = sorted(
-            (name for name in steps if int(name) <= committed), key=int
-        )
+        names = sorted((name for name in steps if int(name) <= committed), key=int)
         expected = {f"step-{name}" for name in names}
         for child in output.glob("step-*"):
             if child.is_dir() and child.name not in expected:
@@ -494,16 +496,25 @@ class CheckpointManager:
             "runtime": runtime or {},
             "trajectories": [
                 {
-                    "state": t.state, "time": t.time, "label": t.label,
-                    "identifier": t.identifier, "parent_id": t.parent_id,
-                    "generation": t.generation, "phase": t.phase,
-                    "last_spawn_time": t.last_spawn_time, "spawn_count": t.spawn_count,
-                    "wavefunction_id": t.previous_wavefunction.identifier if t.previous_wavefunction else None,
+                    "state": t.state,
+                    "time": t.time,
+                    "label": t.label,
+                    "identifier": t.identifier,
+                    "parent_id": t.parent_id,
+                    "generation": t.generation,
+                    "phase": t.phase,
+                    "last_spawn_time": t.last_spawn_time,
+                    "spawn_count": t.spawn_count,
+                    "wavefunction_id": t.previous_wavefunction.identifier
+                    if t.previous_wavefunction
+                    else None,
                 }
                 for t in state.trajectories
             ],
         }
-        (temporary / "checkpoint.json").write_text(json.dumps(metadata, default=_json_default, indent=2, sort_keys=True))
+        (temporary / "checkpoint.json").write_text(
+            json.dumps(metadata, default=_json_default, indent=2, sort_keys=True)
+        )
         arrays: dict[str, Any] = {"amplitudes": B.to_numpy(state.amplitudes)}
         for index, trajectory in enumerate(_HostTrajectory(t) for t in state.trajectories):
             for field in ("positions", "momenta", "widths", "masses"):
@@ -535,7 +546,9 @@ class CheckpointManager:
             shutil.rmtree(previous)
         return self.current
 
-    def load(self, provider: ElectronicStructureProvider) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    def load(
+        self, provider: ElectronicStructureProvider
+    ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
         if not self.current.exists():
             raise FileNotFoundError(f"no checkpoint at {self.current}")
         metadata = json.loads((self.current / "checkpoint.json").read_text())

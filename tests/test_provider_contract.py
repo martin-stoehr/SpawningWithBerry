@@ -11,9 +11,19 @@ from aims_berry.electronic.base import (
 
 def request():
     return ElectronicStructureRequest(
-        atoms=("H",), atomic_numbers=np.array([1]), geometry=np.zeros((1, 3)),
-        states=(0, 1), active_state=0, time=0.0,
-        properties=frozenset({ElectronicProperties.ENERGIES, ElectronicProperties.GRADIENTS, ElectronicProperties.NACS}),
+        atoms=("H",),
+        atomic_numbers=np.array([1]),
+        geometry=np.zeros((1, 3)),
+        states=(0, 1),
+        active_state=0,
+        time=0.0,
+        properties=frozenset(
+            {
+                ElectronicProperties.ENERGIES,
+                ElectronicProperties.GRADIENTS,
+                ElectronicProperties.NACS,
+            }
+        ),
     )
 
 
@@ -32,7 +42,11 @@ def test_home_baked_callable_needs_no_core_changes():
 
 def test_contract_rejects_non_antihermitian_nacs():
     def calculator(_request):
-        return {"energies": [0.0, 0.1], "gradients": np.zeros((2, 1, 3)), "nacs": np.ones((2, 2, 1, 3))}
+        return {
+            "energies": [0.0, 0.1],
+            "gradients": np.zeros((2, 1, 3)),
+            "nacs": np.ones((2, 2, 1, 3)),
+        }
 
     provider = CallableProvider(calculator, capabilities=ProviderCapabilities(nacs=True))
     with pytest.raises(ElectronicStructureError, match="anti-Hermitian"):

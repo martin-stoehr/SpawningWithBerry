@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-
 import math
 
 import numpy as np
@@ -11,7 +10,6 @@ import torch
 
 from . import backend as B
 from .core import SimulationState, TrajectoryBasisFunction
-from .dynamics.gaussian import gaussian_overlap
 
 
 @dataclasses.dataclass(frozen=True)
@@ -43,7 +41,8 @@ class SpawnCandidate:
 
 def trajectory_populations(state: SimulationState) -> torch.Tensor:
     overlap = (
-        state.matrices.overlap if state.matrices is not None
+        state.matrices.overlap
+        if state.matrices is not None
         else torch.eye(len(state.trajectories), dtype=B.COMPLEX, device=state.device)
     )
     return (state.amplitudes.conj() * (overlap @ state.amplitudes)).real
@@ -78,9 +77,9 @@ def energy_matched_momentum(
     if norm < 1.0e-14:
         return None
     direction = direction / norm
-    a, b = torch.stack((
-        0.5 * torch.sum(direction**2 / masses), torch.sum(momentum * direction / masses)
-    )).tolist()
+    a, b = torch.stack(
+        (0.5 * torch.sum(direction**2 / masses), torch.sum(momentum * direction / masses))
+    ).tolist()
     c = target_energy - parent_energy
     discriminant = b * b - 4 * a * c
     if discriminant < 0:
@@ -90,7 +89,9 @@ def energy_matched_momentum(
     return momentum + alpha * direction
 
 
-def make_child(candidate: SpawnCandidate, parent: TrajectoryBasisFunction) -> TrajectoryBasisFunction | None:
+def make_child(
+    candidate: SpawnCandidate, parent: TrajectoryBasisFunction
+) -> TrajectoryBasisFunction | None:
     momentum = energy_matched_momentum(
         candidate.momenta,
         parent.masses,
@@ -117,9 +118,7 @@ def make_isotropic_child(
     """
     kinetic = float(torch.sum(candidate.momenta**2 / (2.0 * parent.masses)))
     target_kinetic = float(
-        kinetic
-        + candidate.energies[parent.state]
-        - candidate.energies[candidate.target_state]
+        kinetic + candidate.energies[parent.state] - candidate.energies[candidate.target_state]
     )
     if target_kinetic < 0.0 or kinetic <= 0.0:
         return None
@@ -140,10 +139,15 @@ def make_coupling_optimized_child(
     try:
         import cma
     except ImportError as exc:
-        raise RuntimeError("coupling_optimized spawning requires `pip install aims-berry[optimize]`") from exc
+        raise RuntimeError(
+            "coupling_optimized spawning requires `pip install aims-berry[optimize]`"
+        ) from exc
     baseline_tensor = energy_matched_momentum(
-        candidate.momenta, parent.masses, candidate.nac,
-        float(candidate.energies[parent.state]), float(candidate.energies[candidate.target_state]),
+        candidate.momenta,
+        parent.masses,
+        candidate.nac,
+        float(candidate.energies[parent.state]),
+        float(candidate.energies[candidate.target_state]),
     )
     if baseline_tensor is None:
         return None
@@ -154,7 +158,8 @@ def make_coupling_optimized_child(
     energies = B.to_numpy(candidate.energies)
     target_kinetic = (
         np.sum(momenta**2 / (2 * masses))
-        + energies[parent.state] - energies[candidate.target_state]
+        + energies[parent.state]
+        - energies[candidate.target_state]
     )
     if target_kinetic < 0:
         return None
@@ -169,7 +174,8 @@ def make_coupling_optimized_child(
 
     sigma = max(float(np.linalg.norm(baseline)) * 0.02, 1.0e-3)
     optimizer = cma.CMAEvolutionStrategy(
-        baseline.reshape(-1), sigma,
+        baseline.reshape(-1),
+        sigma,
         {"seed": int(seed), "maxiter": 60, "verb_disp": 0, "verbose": -9},
     )
     optimizer.optimize(objective)
@@ -185,11 +191,14 @@ def make_coupling_optimized_child(
     return child
 
 
-def overlaps_existing(child: TrajectoryBasisFunction, trajectories: list[TrajectoryBasisFunction], threshold: float) -> bool:
+def overlaps_existing(
+    child: TrajectoryBasisFunction, trajectories: list[TrajectoryBasisFunction], threshold: float
+) -> bool:
     same = [t for t in trajectories if t.state == child.state]
     if not same:
         return False
     from .dynamics.gaussian import StackedBasis, nuclear_overlap_matrix
+
     overlaps = nuclear_overlap_matrix(
         StackedBasis.from_trajectories(same), StackedBasis.from_trajectories([child])
     )
@@ -290,16 +299,25 @@ class SpawnMonitor:
     def to_dict(self) -> dict:
         def encode(candidate):
             data = dataclasses.asdict(candidate)
-            for key in ("positions", "momenta", "nac", "energies", "entry_positions", "entry_momenta"):
+            for key in (
+                "positions",
+                "momenta",
+                "nac",
+                "energies",
+                "entry_positions",
+                "entry_momenta",
+            ):
                 value = data.get(key)
                 if value is None:
                     continue
                 array = B.to_numpy(value)
                 data[key] = (
                     {"real": array.real.tolist(), "imag": array.imag.tolist()}
-                    if np.iscomplexobj(array) else array.tolist()
+                    if np.iscomplexobj(array)
+                    else array.tolist()
                 )
             return data
+
         return {
             "threshold": self.threshold,
             "pending": {f"{key[0]}:{key[1]}": encode(value) for key, value in self.pending.items()},
@@ -307,11 +325,18 @@ class SpawnMonitor:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "SpawnMonitor":
+    def from_dict(cls, data: dict) -> SpawnMonitor:
         monitor = cls(float(data["threshold"]))
 
         def decode(item):
-            for key in ("positions", "momenta", "nac", "energies", "entry_positions", "entry_momenta"):
+            for key in (
+                "positions",
+                "momenta",
+                "nac",
+                "energies",
+                "entry_positions",
+                "entry_momenta",
+            ):
                 if item.get(key) is not None:
                     value = item[key]
                     if isinstance(value, dict) and "real" in value:

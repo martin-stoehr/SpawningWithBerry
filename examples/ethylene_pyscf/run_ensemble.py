@@ -6,12 +6,12 @@ import argparse
 import dataclasses
 import json
 import os
-from pathlib import Path
 import re
 import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from aims_berry import load_config, run
 from aims_berry.config import config_from_dict
@@ -80,7 +80,8 @@ def _run_member(args: argparse.Namespace) -> int:
     else:
         existing_products = (
             [path for path in member_directory.iterdir() if path.name != "runner.log"]
-            if member_directory.exists() else []
+            if member_directory.exists()
+            else []
         )
         if existing_products:
             raise RuntimeError(
@@ -106,8 +107,7 @@ def _run_member(args: argparse.Namespace) -> int:
         ),
     )
     print(
-        f"starting seed {args.member_seed}: {member_directory} "
-        f"workers={args.member_workers}",
+        f"starting seed {args.member_seed}: {member_directory} workers={args.member_workers}",
         flush=True,
     )
     result = run(config, restart=restart)
@@ -160,11 +160,21 @@ def _member_progress(directory: Path) -> dict[str, float]:
         "time_au": float(metadata.get("quantum_time", 0.0)),
     }
     for key in (
-        "electronic_calls", "electronic_seconds", "tbf_electronic_calls",
-        "centroid_electronic_calls", "scf_seconds", "casscf_seconds",
-        "gradient_seconds", "nac_seconds", "gradient_evaluations",
-        "nac_evaluations", "nac_pairs_screened_by_gap", "centroid_cache_hits",
-        "replay_seconds", "checkpoint_count", "checkpoint_seconds",
+        "electronic_calls",
+        "electronic_seconds",
+        "tbf_electronic_calls",
+        "centroid_electronic_calls",
+        "scf_seconds",
+        "casscf_seconds",
+        "gradient_seconds",
+        "nac_seconds",
+        "gradient_evaluations",
+        "nac_evaluations",
+        "nac_pairs_screened_by_gap",
+        "centroid_cache_hits",
+        "replay_seconds",
+        "checkpoint_count",
+        "checkpoint_seconds",
     ):
         output[key] = float(metrics.get(key, 0.0))
     return output
@@ -206,12 +216,14 @@ def _run_batch(
     member_failures: list[dict] = []
     prior_failures = [] if prior_failures is None else list(prior_failures)
     environment = dict(os.environ)
-    environment.update({
-        "OMP_NUM_THREADS": str(ELECTRONIC_THREADS),
-        "OPENBLAS_NUM_THREADS": "1",
-        "MKL_NUM_THREADS": "1",
-        "NUMEXPR_NUM_THREADS": "1",
-    })
+    environment.update(
+        {
+            "OMP_NUM_THREADS": str(ELECTRONIC_THREADS),
+            "OPENBLAS_NUM_THREADS": "1",
+            "MKL_NUM_THREADS": "1",
+            "NUMEXPR_NUM_THREADS": "1",
+        }
+    )
     for seed in seeds:
         member = ensemble_directory / f"seed-{seed}"
         member.mkdir(parents=True, exist_ok=True)
@@ -229,19 +241,21 @@ def _run_batch(
         command = [
             sys.executable,
             str(Path(__file__).resolve()),
-            "--input", str(args.input.resolve()),
-            "--ensemble-name", args.ensemble_name,
-            "--member-seed", str(seed),
-            "--member-workers", str(workers),
+            "--input",
+            str(args.input.resolve()),
+            "--ensemble-name",
+            args.ensemble_name,
+            "--member-seed",
+            str(seed),
+            "--member-workers",
+            str(workers),
         ]
         if args.simulation_time is not None:
             command.extend(["--simulation-time", str(args.simulation_time)])
         if args.time_step is not None:
             command.extend(["--time-step", str(args.time_step)])
         if args.pair_overlap_threshold is not None:
-            command.extend([
-                "--pair-overlap-threshold", str(args.pair_overlap_threshold)
-            ])
+            command.extend(["--pair-overlap-threshold", str(args.pair_overlap_threshold)])
         process = subprocess.Popen(
             command,
             cwd=Path.cwd(),
@@ -269,7 +283,7 @@ def _run_batch(
                 stream.close()
                 elapsed = time.monotonic() - launched[seed]
                 (failed if code else completed).append((seed, code, elapsed))
-            for seed, code, elapsed in completed:
+            for seed, _code, elapsed in completed:
                 durations.append(elapsed)
                 completed_seeds.add(seed)
                 del processes[seed]
@@ -278,9 +292,7 @@ def _run_batch(
                     "seed": seed,
                     "exit_code": code,
                     "elapsed_seconds": elapsed,
-                    "progress": _member_progress(
-                        ensemble_directory / f"seed-{seed}"
-                    ),
+                    "progress": _member_progress(ensemble_directory / f"seed-{seed}"),
                 }
                 member_failures.append(record)
                 _write_status(
@@ -289,8 +301,7 @@ def _run_batch(
                 )
                 del processes[seed]
                 print(
-                    f"quarantined failed seed {seed} with status {code}; "
-                    "continuing ensemble",
+                    f"quarantined failed seed {seed} with status {code}; continuing ensemble",
                     flush=True,
                 )
 
@@ -301,33 +312,35 @@ def _run_batch(
             peak_swap_growth = max(peak_swap_growth, swap_growth)
             swap_strikes = swap_strikes + 1 if swap_growth > 512 * 1024**2 else 0
             progress = {
-                str(seed): _member_progress(ensemble_directory / f"seed-{seed}")
-                for seed in seeds
+                str(seed): _member_progress(ensemble_directory / f"seed-{seed}") for seed in seeds
             }
             elapsed = time.monotonic() - batch_started
-            rates = [
-                elapsed / item["time_au"]
-                for item in progress.values() if item["time_au"] > 0
-            ]
+            rates = [elapsed / item["time_au"] for item in progress.values() if item["time_au"] > 0]
             projected = None
             if rates:
                 projected = (
-                    max(rates) * base.simulation_time * args.production_count
-                    / args.parallel_members / 3600.0
+                    max(rates)
+                    * base.simulation_time
+                    * args.production_count
+                    / args.parallel_members
+                    / 3600.0
                 )
-            _write_status(ensemble_directory / "ensemble-status.json", {
-                "active_seeds": sorted(processes),
-                "batch_seeds": seeds,
-                "completed_seeds": sorted(completed_seeds),
-                "failed_members": prior_failures + member_failures,
-                "rss_bytes": rss,
-                "peak_rss_bytes": peak_rss,
-                "swap_growth_bytes": swap_growth,
-                "peak_swap_growth_bytes": peak_swap_growth,
-                "elapsed_seconds": elapsed,
-                "projected_ensemble_hours": projected,
-                "progress": progress,
-            })
+            _write_status(
+                ensemble_directory / "ensemble-status.json",
+                {
+                    "active_seeds": sorted(processes),
+                    "batch_seeds": seeds,
+                    "completed_seeds": sorted(completed_seeds),
+                    "failed_members": prior_failures + member_failures,
+                    "rss_bytes": rss,
+                    "peak_rss_bytes": peak_rss,
+                    "swap_growth_bytes": swap_growth,
+                    "peak_swap_growth_bytes": peak_swap_growth,
+                    "elapsed_seconds": elapsed,
+                    "projected_ensemble_hours": projected,
+                    "progress": progress,
+                },
+            )
             if rss > args.memory_limit_gb * 1024**3:
                 raise RuntimeError(f"ensemble RSS {rss / 1024**3:.2f} GB exceeds limit")
             if swap_strikes >= 2:
@@ -357,18 +370,20 @@ def main() -> int:
     durations: list[float] = []
     failures: list[dict] = []
     for offset in range(0, len(seeds), args.parallel_members):
-        batch = seeds[offset:offset + args.parallel_members]
+        batch = seeds[offset : offset + args.parallel_members]
         workers = max(1, ELECTRONIC_SLOTS // len(batch))
-        batch_durations, batch_failures = _run_batch(
-            args, batch, workers, failures
-        )
+        batch_durations, batch_failures = _run_batch(args, batch, workers, failures)
         durations.extend(batch_durations)
         failures.extend(batch_failures)
     if args.simulation_time and durations:
         base = load_config(args.input)
         extrapolated = (
-            max(durations) / args.simulation_time * base.simulation_time
-            * args.production_count / args.parallel_members / 3600.0
+            max(durations)
+            / args.simulation_time
+            * base.simulation_time
+            * args.production_count
+            / args.parallel_members
+            / 3600.0
         )
         print(f"projected full-ensemble makespan: {extrapolated:.2f} hours", flush=True)
         if extrapolated > args.max_projected_hours:
@@ -379,10 +394,13 @@ def main() -> int:
     if failures:
         base = load_config(args.input)
         ensemble_directory = base.run_directory.with_name(args.ensemble_name)
-        _write_status(ensemble_directory / "ensemble-failures.json", {
-            "failed_members": failures,
-            "failed_seeds": [item["seed"] for item in failures],
-        })
+        _write_status(
+            ensemble_directory / "ensemble-failures.json",
+            {
+                "failed_members": failures,
+                "failed_seeds": [item["seed"] for item in failures],
+            },
+        )
         print(
             "ensemble completed with quarantined seed failures: "
             + ", ".join(str(item["seed"]) for item in failures),

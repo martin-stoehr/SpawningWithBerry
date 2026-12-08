@@ -34,10 +34,18 @@ class TrajectoryBasisFunction:
     def __post_init__(self) -> None:
         self.positions = B.real(self.positions)
         self.momenta = B.real(self.momenta, device=self.positions.device)
-        if self.positions.shape != self.momenta.shape or self.positions.ndim != 2 or self.positions.shape[1] != 3:
+        if (
+            self.positions.shape != self.momenta.shape
+            or self.positions.ndim != 2
+            or self.positions.shape[1] != 3
+        ):
             raise ValueError("positions and momenta must both have shape (natom, 3)")
-        self.widths = B.real(self.widths, device=self.positions.device).reshape(self.positions.shape)
-        self.masses = B.real(self.masses, device=self.positions.device).reshape(self.positions.shape)
+        self.widths = B.real(self.widths, device=self.positions.device).reshape(
+            self.positions.shape
+        )
+        self.masses = B.real(self.masses, device=self.positions.device).reshape(
+            self.positions.shape
+        )
         if bool(torch.any(self.widths <= 0)) or bool(torch.any(self.masses <= 0)):
             raise ValueError("widths and masses must be positive")
         if not bool(torch.all(torch.isfinite(self.positions))) or not bool(
@@ -66,7 +74,7 @@ class TrajectoryBasisFunction:
         width = torch.sum(self.widths / (2.0 * self.masses))
         return float(kinetic - width) - float(energy)
 
-    def copy_child(self, state: int, momenta: torch.Tensor) -> "TrajectoryBasisFunction":
+    def copy_child(self, state: int, momenta: torch.Tensor) -> TrajectoryBasisFunction:
         label = f"{self.label}b{self.spawn_count + 1}"
         identifier = uuid.uuid5(
             uuid.NAMESPACE_URL, f"aims-berry:{self.identifier}:{self.spawn_count + 1}:{state}"
@@ -105,10 +113,12 @@ class MatrixSet:
         stacked = torch.stack((self.overlap, self.hamiltonian, self.sdot))
         if not bool(torch.all(torch.isfinite(stacked))):
             raise ValueError("matrix set contains non-finite values")
-        residuals = torch.stack((
-            torch.linalg.norm(self.overlap - self.overlap.mH),
-            torch.linalg.norm(self.hamiltonian - self.hamiltonian.mH),
-        )).tolist()
+        residuals = torch.stack(
+            (
+                torch.linalg.norm(self.overlap - self.overlap.mH),
+                torch.linalg.norm(self.hamiltonian - self.hamiltonian.mH),
+            )
+        ).tolist()
         if residuals[0] > 1.0e-10:
             raise ValueError("overlap matrix is not Hermitian")
         if residuals[1] > 1.0e-10:
@@ -152,11 +162,14 @@ class SimulationState:
         count = len(self.amplitudes)
         if overlap is None:
             overlap = (
-                self.matrices.overlap if self.matrices
+                self.matrices.overlap
+                if self.matrices
                 else torch.eye(count, dtype=B.COMPLEX, device=self.device)
             )
         nstates = num_states or (max(t.state for t in self.trajectories) + 1)
-        states = torch.tensor([t.state for t in self.trajectories], dtype=B.INDEX, device=self.device)
+        states = torch.tensor(
+            [t.state for t in self.trajectories], dtype=B.INDEX, device=self.device
+        )
         # Only same-state blocks of S contribute: P_s = c_s^H S_ss c_s.
         same = states[:, None] == states[None, :]
         weighted = self.amplitudes.conj() * ((overlap * same) @ self.amplitudes)
@@ -179,4 +192,5 @@ class GaussianBasis:
 
     def overlap(self) -> torch.Tensor:
         from .dynamics.gaussian import overlap_matrix
+
         return overlap_matrix(self.trajectories)

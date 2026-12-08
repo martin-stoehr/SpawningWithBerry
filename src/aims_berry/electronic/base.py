@@ -85,7 +85,7 @@ class ElectronicStructureRequest:
         if self.nac_gap_threshold is not None and self.nac_gap_threshold <= 0:
             raise ValueError("nac_gap_threshold must be positive")
 
-    def numpy(self) -> "ElectronicStructureRequest":
+    def numpy(self) -> ElectronicStructureRequest:
         """Return a view whose arrays are host NumPy copies, for NumPy-native backends."""
         view = object.__new__(type(self))
         for field in dataclasses.fields(self):
@@ -121,7 +121,7 @@ class ElectronicStructureResult:
         # Tensors keep their device; NumPy/array-likes land on the simulation device.
         self.to(None)
 
-    def to(self, device: str | torch.device | None) -> "ElectronicStructureResult":
+    def to(self, device: str | torch.device | None) -> ElectronicStructureResult:
         """Convert every array field to a tensor on ``device`` (in place) and return ``self``.
 
         ``device=None`` keeps existing tensors where they are.
@@ -137,18 +137,28 @@ class ElectronicStructureResult:
         return self
 
     def gradient_at_state(self, state_index: int) -> torch.Tensor:
-        if self.gradients is None or self.gradient_mask is None or not bool(self.gradient_mask[state_index]):
+        if (
+            self.gradients is None
+            or self.gradient_mask is None
+            or not bool(self.gradient_mask[state_index])
+        ):
             raise ElectronicStructureError(f"gradient for state index {state_index} is unavailable")
         return self.gradients[state_index]
 
     def nac_between(self, bra_index: int, ket_index: int) -> torch.Tensor:
-        if self.nacs is None or self.nac_mask is None or not bool(self.nac_mask[bra_index, ket_index]):
+        if (
+            self.nacs is None
+            or self.nac_mask is None
+            or not bool(self.nac_mask[bra_index, ket_index])
+        ):
             raise ElectronicStructureError(
                 f"NAC for state indices ({bra_index}, {ket_index}) is unavailable"
             )
         return self.nacs[bra_index, ket_index]
 
-    def validate(self, request: ElectronicStructureRequest, atol: float = 1.0e-8) -> "ElectronicStructureResult":
+    def validate(
+        self, request: ElectronicStructureRequest, atol: float = 1.0e-8
+    ) -> ElectronicStructureResult:
         nstate, natom = len(request.states), len(request.atoms)
         device = request.device
         self.to(device)
@@ -177,12 +187,15 @@ class ElectronicStructureResult:
             if not bool(torch.equal(self.nac_mask, self.nac_mask.T)):
                 raise ElectronicStructureError("nac_mask must be symmetric")
             residual = self.nacs + self.nacs.transpose(0, 1).conj()
-            norms = torch.stack((torch.linalg.norm(residual), torch.linalg.norm(self.nacs))).tolist()
+            norms = torch.stack(
+                (torch.linalg.norm(residual), torch.linalg.norm(self.nacs))
+            ).tolist()
             if norms[0] > atol * max(1.0, norms[1]):
-                raise ElectronicStructureError("NAC tensor is not anti-Hermitian in its state indices")
-        if self.state_overlaps is not None:
-            if tuple(self.state_overlaps.shape) != (nstate, nstate):
-                raise ElectronicStructureError(f"state_overlaps must have shape {(nstate, nstate)}")
+                raise ElectronicStructureError(
+                    "NAC tensor is not anti-Hermitian in its state indices"
+                )
+        if self.state_overlaps is not None and tuple(self.state_overlaps.shape) != (nstate, nstate):
+            raise ElectronicStructureError(f"state_overlaps must have shape {(nstate, nstate)}")
         requested = request.properties
         if ElectronicProperties.GRADIENTS in requested:
             if self.gradients is None:
@@ -197,8 +210,9 @@ class ElectronicStructureResult:
             pairs = request.nac_pairs
             if pairs is None:
                 pairs = tuple(
-                    (bra, ket) for offset, bra in enumerate(request.states)
-                    for ket in request.states[offset + 1:]
+                    (bra, ket)
+                    for offset, bra in enumerate(request.states)
+                    for ket in request.states[offset + 1 :]
                 )
             energies = self.energies.tolist()
             mask = self.nac_mask.tolist()
@@ -230,13 +244,14 @@ def _rebuild_error(cls, message, state):
     return error
 
 
-def request_on_device(request: "ElectronicStructureRequest", device) -> "ElectronicStructureRequest":
+def request_on_device(request: ElectronicStructureRequest, device) -> ElectronicStructureRequest:
     """The same request with its tensors on ``device``."""
     device = torch.device(device)
     if isinstance(request.geometry, torch.Tensor) and request.geometry.device == device:
         return request
     return dataclasses.replace(
-        request, geometry=B.real(request.geometry, device=device),
+        request,
+        geometry=B.real(request.geometry, device=device),
         atomic_numbers=B.index(request.atomic_numbers, device=device),
     )
 

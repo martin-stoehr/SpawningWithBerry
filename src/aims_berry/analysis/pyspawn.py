@@ -17,9 +17,7 @@ HARTREE_TO_EV = 27.211386245988
 PYSPAWN_PAPER_HARTREE_TO_EV = 13.6
 
 
-def unsigned_dihedral(
-    geometry: np.ndarray, i: int, j: int, k: int, last: int
-) -> float:
+def unsigned_dihedral(geometry: np.ndarray, i: int, j: int, k: int, last: int) -> float:
     """Return the unsigned plane angle used by the original PySpawn analysis."""
     rji = geometry[i] - geometry[j]
     rjk = geometry[k] - geometry[j]
@@ -27,9 +25,7 @@ def unsigned_dihedral(
     rkl = geometry[last] - geometry[k]
     normal_1 = np.cross(rji, rjk)
     normal_2 = np.cross(rkj, rkl)
-    cosine = np.dot(normal_1, normal_2) / (
-        np.linalg.norm(normal_1) * np.linalg.norm(normal_2)
-    )
+    cosine = np.dot(normal_1, normal_2) / (np.linalg.norm(normal_1) * np.linalg.norm(normal_2))
     return float(np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0))))
 
 
@@ -83,15 +79,10 @@ class PySpawnDataset:
         ``pyspawn-paper`` exists solely to reproduce Figure 7's vertical scale.
         """
         trajectory = self.trajectory(label)
-        conversion = (
-            HARTREE_TO_EV
-            if convention == "physical"
-            else PYSPAWN_PAPER_HARTREE_TO_EV
+        conversion = HARTREE_TO_EV if convention == "physical" else PYSPAWN_PAPER_HARTREE_TO_EV
+        gap = (trajectory["energies_ev"][:, upper] - trajectory["energies_ev"][:, lower]) * (
+            conversion / HARTREE_TO_EV
         )
-        gap = (
-            trajectory["energies_ev"][:, upper]
-            - trajectory["energies_ev"][:, lower]
-        ) * (conversion / HARTREE_TO_EV)
         return np.column_stack((trajectory["time_fs"], gap))
 
     def populations(self) -> np.ndarray:
@@ -121,7 +112,9 @@ class PySpawnDataset:
         gap = self.energy_gap()
         paper_gap = self.energy_gap(convention="pyspawn-paper")
         populations = self.populations()
-        spawn_times = {label: float(values[0, 0]) for label, values in bonds.items() if label != "00"}
+        spawn_times = {
+            label: float(values[0, 0]) for label, values in bonds.items() if label != "00"
+        }
         minimum = int(np.argmin(gap[:, 1]))
         return {
             "source_schema": "pyspawn-paper-sim.hdf5",
@@ -132,13 +125,13 @@ class PySpawnDataset:
             "minimum_gap_ev": float(gap[minimum, 1]),
             "minimum_gap_time_fs": float(gap[minimum, 0]),
             "pyspawn_paper_minimum_gap_labeled_ev": float(paper_gap[minimum, 1]),
-            "pyspawn_paper_energy_conversion_hartree_to_ev": (
-                PYSPAWN_PAPER_HARTREE_TO_EV
-            ),
+            "pyspawn_paper_energy_conversion_hartree_to_ev": (PYSPAWN_PAPER_HARTREE_TO_EV),
             "final_parent_bond_angstrom": float(bonds["00"][-1, 1]),
             "final_parent_dihedral_degree": float(dihedrals["00"][-1, 1]),
             "final_representative_s1_population": float(populations[-1, 2]),
-            "population_norm_max_error": float(np.max(np.abs(populations[:, 1:].sum(axis=1) - 1.0))),
+            "population_norm_max_error": float(
+                np.max(np.abs(populations[:, 1:].sum(axis=1) - 1.0))
+            ),
             "spawn_times_fs": spawn_times,
         }
 
@@ -178,13 +171,9 @@ def analyze_pyspawn_reference(path: str | Path, output_directory: str | Path) ->
         products.append(target)
 
     physical_gap = dataset.energy_gap()
-    _write_series(
-        output / "figure7_gap_physical.csv", ("time_fs", "gap_ev"), physical_gap
-    )
+    _write_series(output / "figure7_gap_physical.csv", ("time_fs", "gap_ev"), physical_gap)
     gap = dataset.energy_gap(convention="pyspawn-paper")
-    _write_series(
-        output / "figure7_gap.csv", ("time_fs", "paper_labeled_gap_ev"), gap
-    )
+    _write_series(output / "figure7_gap.csv", ("time_fs", "paper_labeled_gap_ev"), gap)
     figure, axis = plt.subplots(figsize=(5.2, 3.8))
     axis.plot(gap[:, 0], gap[:, 1], color="tab:green", label="00: S1-S0")
     axis.set(xlabel="Time (fs)", ylabel="Energy gap (paper eV convention)")

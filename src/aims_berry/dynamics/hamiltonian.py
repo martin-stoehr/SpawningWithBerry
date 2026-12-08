@@ -87,8 +87,7 @@ class SaddlePointHamiltonian:
         pdot = torch.stack([B.real(f, device=device).reshape(-1) for f in forces])
         overlap = _upper_to_hermitian(nuclear * same)
         gamma_dot = (
-            0.0 if phase_rates is None
-            else torch.tensor(phase_rates, dtype=B.REAL, device=device)
+            0.0 if phase_rates is None else torch.tensor(phase_rates, dtype=B.REAL, device=device)
         )
         sdot = sdot_matrix(factors, rdot, pdot, gamma_dot) * same
         kinetic = kinetic_matrix(factors)
@@ -122,7 +121,9 @@ class SaddlePointHamiltonian:
                 rows.append(i)
                 cols.append(j)
                 energy_values.append(
-                    B.real(electronic.energies, device=device)[state_i] if state_i == state_j else zero
+                    B.real(electronic.energies, device=device)[state_i]
+                    if state_i == state_j
+                    else zero
                 )
                 if (
                     self.coupling_mode == "nac"
@@ -131,7 +132,9 @@ class SaddlePointHamiltonian:
                 ):
                     nac_rows.append(i)
                     nac_cols.append(j)
-                    nac_values.append(B.cplx(electronic.nacs, device=device)[state_i, state_j].reshape(-1))
+                    nac_values.append(
+                        B.cplx(electronic.nacs, device=device)[state_i, state_j].reshape(-1)
+                    )
                 elif self.coupling_mode == "npi" and electronic.state_overlaps is not None:
                     tdc = npi_time_derivative(electronic.state_overlaps, dt).to(device)
                     tau_updates.append((i, j, tdc[state_i, state_j] * nuclear[i, j]))
@@ -151,7 +154,9 @@ class SaddlePointHamiltonian:
             energies = torch.stack(energy_values)
             diagonal_block = same[r, c]
             value[r, c] = torch.where(
-                diagonal_block, kinetic[r, c] + energies * nuclear[r, c], torch.zeros_like(kinetic[r, c])
+                diagonal_block,
+                kinetic[r, c] + energies * nuclear[r, c],
+                torch.zeros_like(kinetic[r, c]),
             )
         if nac_rows:
             r = torch.tensor(nac_rows, dtype=B.INDEX, device=device)
@@ -171,8 +176,13 @@ class SaddlePointHamiltonian:
 
 def _complex_quad(function, lower=-np.inf, upper=np.inf, tolerance=1.0e-10) -> complex:
     from scipy.integrate import quad
-    real = quad(lambda value: float(np.real(function(value))), lower, upper, epsabs=tolerance, limit=200)[0]
-    imag = quad(lambda value: float(np.imag(function(value))), lower, upper, epsabs=tolerance, limit=200)[0]
+
+    real = quad(
+        lambda value: float(np.real(function(value))), lower, upper, epsabs=tolerance, limit=200
+    )[0]
+    imag = quad(
+        lambda value: float(np.imag(function(value))), lower, upper, epsabs=tolerance, limit=200
+    )[0]
     return complex(real, imag)
 
 
@@ -208,10 +218,15 @@ class BerryExactHamiltonian:
         n2 = (2 * a2 / np.pi) ** 0.25
 
         def integrand(x):
-            product = n1 * n2 * np.exp(
-                -a1 * (x - r1) ** 2 - a2 * (x - r2) ** 2
-                + 1j * (p2 * (x - r2) - p1 * (x - r1))
-                + 1j * (right.phase - left.phase) / left.ndof
+            product = (
+                n1
+                * n2
+                * np.exp(
+                    -a1 * (x - r1) ** 2
+                    - a2 * (x - r2) ** 2
+                    + 1j * (p2 * (x - r2) - p1 * (x - r1))
+                    + 1j * (right.phase - left.phase) / left.ndof
+                )
             )
             return product * function(float(x))
 
@@ -222,8 +237,12 @@ class BerryExactHamiltonian:
         one_d = [
             overlap_1d(r1, p1, a1, left.phase / left.ndof, r2, p2, a2, right.phase / right.ndof)
             for r1, p1, a1, r2, p2, a2 in zip(
-                left.positions.flat, left.momenta.flat, left.widths.flat,
-                right.positions.flat, right.momenta.flat, right.widths.flat,
+                left.positions.flat,
+                left.momenta.flat,
+                left.widths.flat,
+                right.positions.flat,
+                right.momenta.flat,
+                right.widths.flat,
             )
         ]
         spectator = complex(np.prod(one_d[1:]))
@@ -248,15 +267,21 @@ class BerryExactHamiltonian:
             point = template.copy()
             point.reshape(-1)[0] = x
             derivative = self.model.derivative_coupling(point, bra, ket).reshape(-1)[0]
-            local_p = right.momenta.flat[0] + 2j * right.widths.flat[0] * (x - right.positions.flat[0])
+            local_p = right.momenta.flat[0] + 2j * right.widths.flat[0] * (
+                x - right.positions.flat[0]
+            )
             return derivative * local_p / right.masses.flat[0]
 
         value += -1j * self._x_weighted(left, right, dx_momentum_at) * spectator
         for axis in (1, 2):
             other = complex(np.prod([one_d[k] for k in range(1, len(one_d)) if k != axis]))
             p_axis = momentum_1d(
-                left.positions.flat[axis], left.momenta.flat[axis], left.widths.flat[axis],
-                right.positions.flat[axis], right.momenta.flat[axis], right.widths.flat[axis],
+                left.positions.flat[axis],
+                left.momenta.flat[axis],
+                left.widths.flat[axis],
+                right.positions.flat[axis],
+                right.momenta.flat[axis],
+                right.widths.flat[axis],
                 one_d[axis],
             )
 
@@ -265,10 +290,18 @@ class BerryExactHamiltonian:
                 point.reshape(-1)[0] = x
                 return self.model.derivative_coupling(point, bra, ket).reshape(-1)[component]
 
-            value += -1j * self._x_weighted(left, right, derivative_at) * p_axis * other / right.masses.flat[axis]
+            value += (
+                -1j
+                * self._x_weighted(left, right, derivative_at)
+                * p_axis
+                * other
+                / right.masses.flat[axis]
+            )
         return value
 
-    def build(self, trajectories, _centroid_evaluator, velocities, forces, _dt, phase_rates=None) -> MatrixSet:
+    def build(
+        self, trajectories, _centroid_evaluator, velocities, forces, _dt, phase_rates=None
+    ) -> MatrixSet:
         count = len(trajectories)
         device = trajectories[0].device
         overlap = overlap_matrix(trajectories)
@@ -277,7 +310,10 @@ class BerryExactHamiltonian:
         for i, left in enumerate(trajectories):
             for j, right in enumerate(trajectories):
                 sdot[i, j] = gaussian_sdot(
-                    left, right, velocities[j], forces[j],
+                    left,
+                    right,
+                    velocities[j],
+                    forces[j],
                     0.0 if phase_rates is None else phase_rates[j],
                 )
             for j in range(i, count):
