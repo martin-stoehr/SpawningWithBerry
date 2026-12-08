@@ -226,7 +226,28 @@ run takes 206 s (4.8× serial):
 
 The idle share is now the larger lever for the process transport.
 
-Levers, by expected gain at this size (lever 2 done):
+Process transport (commit `83f575b`). Setup: 32 members, 400 au, `max_wait 10`, members
+on `device cpu`, provider on `electronic_device cuda`:
+
+| Transport | Resources | Wall time | Provider busy | Idle |
+| --- | --- | --- | --- | --- |
+| threads (all on CUDA) | 1 process | 204 s | 137 s | 33% |
+| threads (CPU members, CUDA provider) | 1 process | 189 s | 133 s | 30% |
+| processes | 8 workers x 1 + server 4 threads (12 CPUs) | 146 s | 121 s | 17% |
+| processes | 16 workers x 1 + server 4 threads (20 CPUs) | 150 s | 125 s | 16% |
+
+Reading the table:
+- **Overall:** about 6.9× serial (~1000 s) and 1.4× the thread transport.
+- **Worker count:** more than 8 workers does not help at this size.
+- **What remains:** the run is seqm-bound. 77 calls × ~1.1 s of fixed cost is about 85 s of
+  the 121 s busy time.
+- **Idle time:** the remaining ~17% includes the start-up of the spawned workers (each
+  imports torch).
+
+`eager` dispatch would trade batch size for fewer idle gaps. With the fixed cost this large
+it would add calls, so it is deferred until seqm's per-call cost falls.
+
+Levers, by expected gain at this size (lever 2 done, lever 3 done):
 1. **Lower seqm's fixed per-call cost.** It dominates even at batch size 1 (seqm side).
 2. **Merge TBF and centroid requests into one seqm call** (gradients for the union of
    states). That removes about a third of the calls (aims-berry side).
