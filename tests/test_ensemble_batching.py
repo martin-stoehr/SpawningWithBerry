@@ -109,3 +109,42 @@ def test_serial_transport_matches_threads(tmp_path):
 def test_unknown_transport_is_rejected(tmp_path):
     with pytest.raises(NotImplementedError):
         run_ensemble(member_configs(_base(tmp_path), seeds=[1]), CountingProvider(), transport="processes")
+
+
+def test_input_file_and_script_interfaces(tmp_path):
+    from aims_berry import load_config
+    from aims_berry.cli import main
+    from aims_berry.config import ConfigError, parse_seeds
+
+    assert parse_seeds("3:6") == (3, 4, 5)
+    assert parse_seeds(["1,4", "7:9"]) == (1, 4, 7, 8)
+    (tmp_path / "h.xyz").write_text("1\nlocalized coupling\nH -0.6 0 0\n")
+    np.savetxt(tmp_path / "hessian.txt", np.diag([0.02, 0.02, 0.02]))
+    calculator = tmp_path / "toy.py"
+    calculator.write_text(
+        "import numpy as np\n"
+        "from aims_berry import CallableProvider, ProviderCapabilities\n"
+        "def calc(request):\n"
+        "    nacs = np.zeros((2, 2, 1, 3), complex)\n"
+        "    return {'energies': np.array([0.0, 0.01]), 'gradients': np.zeros((2, 1, 3)), 'nacs': nacs}\n"
+        "def make(config):\n"
+        "    return CallableProvider(calc, capabilities=ProviderCapabilities(nacs=True))\n"
+    )
+    (tmp_path / "aims.in").write_text(
+        "provider custom\nprovider_option factory toy:make\ngeometry h.xyz\ngeometry_units bohr\n"
+        "num_states 2\ninitial_state 1\ntime_step 1.0 au\nsimulation_time 3.0 au\n"
+        "initial_condition wigner\nhessian hessian.txt\nelectronic_method custom\n"
+        "write_readable false\nrun_directory runs\n"
+        "ensemble_seeds 5:8\nensemble_transport threads\nensemble_max_wait 2.5\n"
+    )
+    config = load_config(tmp_path / "aims.in")
+    assert config.ensemble_seeds == (5, 6, 7) and config.ensemble_max_wait == 2.5
+    scripted = run_ensemble(tmp_path / "aims.in")              # script interface: path or config
+    assert not scripted.failed and len(scripted.results) == 3
+    assert {r.run_directory.name for r in scripted.results} == {"seed-5", "seed-6", "seed-7"}
+    assert main(["run", str(tmp_path / "aims.in")]) == 0       # `aims-berry run` on an ensemble input
+    assert main(["ensemble", str(tmp_path / "aims.in"), "--seeds", "9", "--transport", "serial"]) == 0
+    assert (tmp_path / "runs" / "seed-9" / "simulation.h5").is_file()
+    with pytest.raises(ConfigError):
+        (tmp_path / "bad.in").write_text((tmp_path / "aims.in").read_text() + "ensemble_seeds 1,1\n")
+        load_config(tmp_path / "bad.in")

@@ -136,3 +136,37 @@ NACs, propagation times, and all provider requests/results are in atomic units.
 `gaussian_widths` and `nuclear_masses` accept either one value per atom or three
 Cartesian values per atom; explicit masses are principally useful for analytic
 models and exact cross-engine fixtures.
+
+## Ensembles of initial conditions
+
+`ensemble_seeds` turns an input into an ensemble: one independent AIMS simulation per
+seed (each its own Wigner sample, `random_seed`), written to `run_directory/seed-<seed>`.
+Seeds are `FIRST:STOP` (STOP exclusive), comma-separated values, or both
+(`ensemble_seeds 87062:87074` or `ensemble_seeds 1,4,9`).
+
+- **How members run.** `ensemble_transport` chooses how members share the
+  electronic-structure provider:
+  - `serial` runs them one after another.
+  - `threads` (default) runs every member in its own thread. One dispatcher sends all
+    pending requests to the provider as one batch once every running member waits for
+    electronic structure, or after `ensemble_max_wait` seconds (default 1.0).
+  - `processes` is reserved for the process transport (`docs/specs/ensemble-transport.md`);
+    `ensemble_cpu_workers` will cap its number of worker processes.
+- **What stays the same.** Each member's trajectory, checkpoints, and output are the same
+  as for a solo run; failures stay per member.
+
+```bash
+aims-berry run aims.in                                  # runs the ensemble of the input
+aims-berry ensemble aims.in --seeds 87062:87070 --transport serial --max-wait 2
+aims-berry ensemble aims.in --restart                   # resume every member's checkpoint
+```
+
+```python
+from aims_berry import load_config, run_ensemble
+
+result = run_ensemble("aims.in")                 # or run_ensemble(load_config("aims.in"))
+print(result.failed, result.batch_sizes)
+```
+
+`run_ensemble` also takes a list of plain configs (`aims_berry.ensemble.member_configs`)
+and an explicit `provider` shared by all members.

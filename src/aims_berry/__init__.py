@@ -12,9 +12,11 @@ from .electronic.base import (
 from .electronic.callable import CallableProvider
 from .core import GaussianBasis, MatrixSet, SimulationState, TrajectoryBasisFunction
 from .simulation import SimulationResult, run
+from .ensemble import EnsembleResult, run_ensemble
 
 __all__ = [
     "CallableProvider",
+    "EnsembleResult",
     "ConfigError",
     "ElectronicProperties",
     "ElectronicStructureProvider",
@@ -29,6 +31,7 @@ __all__ = [
     "TrajectoryBasisFunction",
     "load_config",
     "run",
+    "run_ensemble",
     "__version__",
     "version_info",
 ]

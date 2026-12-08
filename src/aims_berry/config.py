@@ -68,6 +68,12 @@ class SimulationConfig:
     adaptive_classical_timestep: bool = True
     nuclear_substepping: Literal["global", "tbf"] = "tbf"
     tbf_phase: Literal["frozen", "lagrangian"] = "lagrangian"
+    # Ensembles of initial conditions (see aims_berry.ensemble).  Non-empty seeds make
+    # this input an ensemble: one member per seed in run_directory/seed-<seed>.
+    ensemble_seeds: tuple[int, ...] = ()
+    ensemble_transport: Literal["serial", "threads", "processes"] = "threads"
+    ensemble_max_wait: float = 1.0
+    ensemble_cpu_workers: int | None = None
     classical_energy_tolerance: float | None = None
     classical_energy_numerical_margin: float = 0.0
     norm_tolerance: float = 1.0e-6
@@ -143,6 +149,14 @@ class SimulationConfig:
             raise ConfigError("cumulative_norm_tolerance must be positive")
         if self.output_every < 1:
             raise ConfigError("output_every must be positive")
+        if self.ensemble_transport not in {"serial", "threads", "processes"}:
+            raise ConfigError("ensemble_transport must be serial, threads, or processes")
+        if self.ensemble_max_wait <= 0:
+            raise ConfigError("ensemble_max_wait must be positive")
+        if self.ensemble_cpu_workers is not None and self.ensemble_cpu_workers < 1:
+            raise ConfigError("ensemble_cpu_workers must be positive")
+        if len(set(self.ensemble_seeds)) != len(self.ensemble_seeds):
+            raise ConfigError("ensemble_seeds must be distinct")
         if self.tbf_phase not in {"frozen", "lagrangian"}:
             raise ConfigError("tbf_phase must be frozen or lagrangian")
         if self.nuclear_substepping not in {"global", "tbf"}:
@@ -209,6 +223,9 @@ _SCALAR_TYPES: dict[str, type] = {
     "adaptive_classical_timestep": bool,
     "nuclear_substepping": str,
     "tbf_phase": str,
+    "ensemble_transport": str,
+    "ensemble_max_wait": float,
+    "ensemble_cpu_workers": int,
     "classical_energy_tolerance": float,
     "classical_energy_numerical_margin": float,
     "norm_tolerance": float,
@@ -227,6 +244,24 @@ _TIME_KEYS = {
 }
 _LIST_KEYS = {"state_weights", "gaussian_widths", "nuclear_masses"}
 _REQUIRED = {"provider", "geometry", "num_states", "initial_state", "time_step", "simulation_time"}
+
+
+def parse_seeds(tokens: list[str] | str) -> tuple[int, ...]:
+    """Seeds from ``FIRST:STOP`` (STOP exclusive), commas, or separate values."""
+    if isinstance(tokens, str):
+        tokens = [tokens]
+    seeds: list[int] = []
+    for token in (part for text in tokens for part in text.split(",") if part):
+        if ":" in token:
+            first, stop = (int(value) for value in token.split(":"))
+            if stop <= first:
+                raise ValueError(f"empty seed range {token!r}")
+            seeds.extend(range(first, stop))
+        else:
+            seeds.append(int(token))
+    if not seeds:
+        raise ValueError("expected one or more seeds")
+    return tuple(seeds)
 
 
 def _atom_value(text: str) -> Any:
@@ -291,6 +326,8 @@ def load_config(path: str | Path) -> SimulationConfig:
                 raise ValueError(f"duplicate key {key!r}")
             if key in _TIME_KEYS:
                 raw[key] = _time_value(values)
+            elif key == "ensemble_seeds":
+                raw[key] = parse_seeds(values)
             elif key in _LIST_KEYS:
                 if not values:
                     raise ValueError("expected one or more numeric values")
@@ -336,6 +373,7 @@ def config_from_dict(data: dict[str, Any]) -> SimulationConfig:
     values["state_weights"] = tuple(values.get("state_weights", ()))
     values["gaussian_widths"] = tuple(values.get("gaussian_widths", ()))
     values["nuclear_masses"] = tuple(values.get("nuclear_masses", ()))
+    values["ensemble_seeds"] = tuple(int(seed) for seed in values.get("ensemble_seeds", ()))
     values["provider_options"] = tuple(tuple(item) for item in values.get("provider_options", ()))
     values["observables"] = tuple(ObservableSpec(item["kind"], item["name"], tuple(item["atoms"])) for item in values.get("observables", ()))
     return SimulationConfig(**values)

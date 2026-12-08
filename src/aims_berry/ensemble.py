@@ -266,12 +266,20 @@ def member_configs(
     ]
 
 
+def ensemble_from_config(config: SimulationConfig) -> list[SimulationConfig]:
+    """Member configs of an input with ``ensemble_seeds`` (members are plain runs)."""
+    if not config.ensemble_seeds:
+        raise ValueError("the input defines no ensemble_seeds")
+    single = dataclasses.replace(config, ensemble_seeds=())
+    return member_configs(single, config.ensemble_seeds)
+
+
 def run_ensemble(
-    configs: Sequence[SimulationConfig],
+    configs: Sequence[SimulationConfig] | SimulationConfig | str | Path,
     provider: ElectronicStructureProvider | None = None,
     *,
-    transport: str = "threads",
-    max_wait: float = 1.0,
+    transport: str | None = None,
+    max_wait: float | None = None,
     restart: bool = False,
     provider_factory: Callable[[SimulationConfig], ElectronicStructureProvider] | None = None,
 ) -> EnsembleResult:
@@ -289,13 +297,27 @@ def run_ensemble(
     first config) is shared by all members and must therefore be configured
     identically for all of them.  A member's failure is reported in its result slot
     and does not stop the others.
+
+    ``configs`` may also be one config (or the path of an input file) with
+    ``ensemble_seeds``; ``transport`` and ``max_wait`` then default to its
+    ``ensemble_transport`` and ``ensemble_max_wait``.
     """
+    from .config import load_config
+    from .simulation import SimulationRunner, _provider_from_config
+
+    if isinstance(configs, (str, Path)):
+        configs = load_config(configs)
+    if isinstance(configs, SimulationConfig):
+        template = configs
+        configs = ensemble_from_config(template)
+        transport = transport or template.ensemble_transport
+        max_wait = max_wait if max_wait is not None else template.ensemble_max_wait
+    transport = transport or "threads"
+    max_wait = 1.0 if max_wait is None else max_wait
     if transport not in {"serial", "threads"}:
         raise NotImplementedError(
             f"ensemble transport {transport!r} is not implemented; see docs/specs/ensemble-transport.md"
         )
-    from .simulation import SimulationRunner, _provider_from_config
-
     configs = list(configs)
     if not configs:
         raise ValueError("an ensemble needs at least one member")

@@ -8,7 +8,9 @@ from pathlib import Path
 
 from ._version import version_info, version_string
 from .analysis import analyze_run
-from .config import ConfigError, load_config
+from dataclasses import replace
+
+from .config import ConfigError, load_config, parse_seeds
 from .geometry import masses_and_widths, read_xyz
 from .io import export_readable_history, export_xyz_history
 from .simulation import restart_from_checkpoint, run
@@ -40,16 +42,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     ensemble.add_argument("input", type=Path)
     ensemble.add_argument(
-        "--seeds", required=True,
-        help="initial-condition seeds: FIRST:STOP (STOP exclusive) or a comma-separated list",
+        "--seeds",
+        help="initial-condition seeds, FIRST:STOP (STOP exclusive) or a comma-separated list; "
+             "default: the input's ensemble_seeds",
     )
     ensemble.add_argument(
-        "--transport", choices=("threads", "serial"), default="threads",
-        help="threads: shared batches across members; serial: independent runs one after another",
+        "--transport", choices=("threads", "serial"),
+        help="threads: shared batches across members; serial: independent runs one after "
+             "another; default: the input's ensemble_transport",
     )
     ensemble.add_argument(
-        "--max-wait", type=float, default=1.0,
-        help="seconds a pending batch waits for members still busy with other work",
+        "--max-wait", type=float,
+        help="seconds a pending batch waits for members still busy with other work; "
+             "default: the input's ensemble_max_wait",
     )
     ensemble.add_argument("--restart", action="store_true", help="resume every member's checkpoint")
     analyze = commands.add_parser("analyze", help="export observables and plots")
@@ -71,6 +76,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     export_readable.add_argument("--output", type=Path, default=Path("readable"))
     return parser
+
+
+def _run_ensemble_cli(config, transport, max_wait, restart) -> int:
+    from .ensemble import run_ensemble
+    outcome = run_ensemble(config, transport=transport, max_wait=max_wait, restart=restart)
+    for seed, value in zip(config.ensemble_seeds, outcome.results):
+        print(seed, f"FAILED: {value}" if isinstance(value, BaseException) else value.history)
+    if outcome.batch_sizes:
+        sizes = outcome.batch_sizes
+        print(f"{len(sizes)} provider calls, mean batch {sum(sizes) / len(sizes):.1f}, "
+              f"max {max(sizes)}")
+    print(f"wall time {outcome.seconds:.1f} s")
+    return 1 if outcome.failed else 0
 
 
 def _validated_config(path: Path):
@@ -110,29 +128,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "run":
         config, _, _ = _validated_config(args.input)
+        if config.ensemble_seeds:
+            return _run_ensemble_cli(config, None, None, False)
         result = run(config)
         print(result.history)
         return 0
     if args.command == "ensemble":
-        from .ensemble import member_configs, run_ensemble
         config, _, _ = _validated_config(args.input)
-        if ":" in args.seeds:
-            first, stop = (int(value) for value in args.seeds.split(":"))
-            seeds = list(range(first, stop))
-        else:
-            seeds = [int(value) for value in args.seeds.split(",") if value]
-        outcome = run_ensemble(
-            member_configs(config, seeds), transport=args.transport,
-            max_wait=args.max_wait, restart=args.restart,
-        )
-        for seed, value in zip(seeds, outcome.results):
-            print(seed, f"FAILED: {value}" if isinstance(value, BaseException) else value.history)
-        if outcome.batch_sizes:
-            sizes = outcome.batch_sizes
-            print(f"{len(sizes)} provider calls, mean batch {sum(sizes) / len(sizes):.1f}, "
-                  f"max {max(sizes)}")
-        print(f"wall time {outcome.seconds:.1f} s")
-        return 1 if outcome.failed else 0
+        if args.seeds:
+            config = replace(config, ensemble_seeds=parse_seeds(args.seeds))
+        if not config.ensemble_seeds:
+            parser.error("give --seeds or set ensemble_seeds in the input")
+        return _run_ensemble_cli(config, args.transport, args.max_wait, args.restart)
     if args.command == "restart":
         result = restart_from_checkpoint(
             args.checkpoint,
