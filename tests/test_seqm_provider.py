@@ -2,6 +2,7 @@
 
 import dataclasses
 import inspect
+import json
 
 import numpy as np
 import pytest
@@ -276,6 +277,29 @@ def test_cvx_convergence_failures_say_what_failed(cvx):
     assert "CVX-HF reference" in message and "CVX states [1]" in message
     assert "0.050 eV" in message and "ill-conditioned" in message
     assert "SCF" not in message
+    assert "from scratch (no warm start)" in message
+    warm = cvx._convergence_failure(
+        {"converged": torch.tensor([False]), "iterations": torch.tensor([100])}, 0, True
+    )
+    assert "in 100 iterations, started from the previous step's solution" in warm
+
+
+def test_cvx_results_record_how_the_reference_was_found(cvx):
+    """Per evaluation: warm start or not, iterations, projected and lowest orbital-Hessian roots."""
+    geometry = _distorted(seed=11, scale=0.05)
+    first = cvx.evaluate(_request(geometry))
+    second = cvx.evaluate(_request(geometry + 0.002, previous=first.wavefunction))
+    for result, warm in ((first, False), (second, True)):
+        record = result.metadata["cvx"]
+        assert record["warm_started"] is warm and record["reference_converged"]
+        assert record["iterations"] >= 1 and record["n_proj"] == len(
+            record["projected_eigenvalues_eV"]
+        )
+        lowest = sorted(record["lowest_hessian_eigenvalues_eV"])[: record["n_proj"]]
+        assert record["projects_lowest"] == np.allclose(
+            sorted(record["projected_eigenvalues_eV"]), lowest, atol=1e-6, rtol=0
+        )
+    json.dumps(second.metadata["cvx"])  # stored with the run's history
 
 
 @pytest.mark.filterwarnings("ignore:The PyTorch API of nested tensors:UserWarning")

@@ -267,6 +267,31 @@ def _rebuild_error(cls, message, state):
     return error
 
 
+def stored_payload(
+    states: dict[str, Any], wavefunction: WavefunctionState | None, provider: str
+) -> dict[str, Any] | None:
+    """Payload of ``wavefunction``: the one it carries or, when only its identifier travelled
+    (process ensembles, restarts), the provider's stored one.
+
+    A wavefunction that is named but missing from the store is an error: evaluating without it
+    would silently restart the basis function's electronic structure from scratch (no warm start,
+    no state tracking, no continuity gates against its previous step).
+    """
+    if wavefunction is None:
+        return None
+    if isinstance(wavefunction.payload, dict):
+        return wavefunction.payload
+    payload = states.get(wavefunction.identifier)
+    if payload is None:
+        raise ElectronicStructureError(
+            f"{provider}: wavefunction {wavefunction.identifier} is not in the provider's store "
+            "(its history is lost; evaluating would restart this basis function from scratch, "
+            "without warm start, state tracking or continuity gates)",
+            retryable=False,
+        )
+    return payload
+
+
 def request_on_device(request: ElectronicStructureRequest, device) -> ElectronicStructureRequest:
     """The same request with its tensors on ``device``."""
     device = torch.device(device)

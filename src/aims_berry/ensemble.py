@@ -174,9 +174,13 @@ def _evaluate_batch(provider, requests):
 class MemberProvider:
     """One member's view of the shared provider (the provider protocol, batched).
 
-    Checkpoint bookkeeping is per member: the shared provider retains the union of
-    all members' referenced wavefunctions, a member's checkpoint contains only its
-    own, and loading a member's checkpoint adds to (never replaces) the others'.
+    Checkpoint bookkeeping is per member: a member's checkpoint report releases only
+    its own wavefunctions that it no longer references (those returned to it, loaded
+    from its checkpoint, or referenced at its last report), a member's checkpoint
+    contains only its own, and loading a member's checkpoint adds to (never replaces)
+    the others'.  Another member's newest wavefunctions, which its last report cannot
+    list yet, are never released: across processes only identifiers travel, and a
+    lost ``previous`` would restart that basis function's electronic structure.
     """
 
     def __init__(
@@ -185,6 +189,7 @@ class MemberProvider:
         self.dispatcher = dispatcher
         self.member = member
         self.references: frozenset[str] | None = None
+        self.owned: set[str] = set()  # this member's wavefunctions held by the shared provider
         backend = dispatcher.provider
         for name in ("connection", "curvature", "scalar_gradient"):
             if hasattr(backend, name):
@@ -206,6 +211,11 @@ class MemberProvider:
 
     def evaluate_batch(self, requests, *, return_exceptions: bool = False):
         outputs = self.dispatcher.submit(self.member, list(requests))
+        self.owned.update(
+            output.wavefunction.identifier
+            for output in outputs
+            if isinstance(output, ElectronicStructureResult) and output.wavefunction is not None
+        )
         if not return_exceptions:
             for output in outputs:
                 if isinstance(output, BaseException):
@@ -218,18 +228,30 @@ class MemberProvider:
             with self.dispatcher.lock:
                 adopt(wavefunction)
 
-    def set_checkpoint_references(self, identifiers: frozenset[str]) -> None:
+    def set_checkpoint_references(
+        self, identifiers: frozenset[str], created: frozenset[str] = frozenset()
+    ) -> None:
+        """Release this member's wavefunctions that its checkpoint no longer references.
+
+        ``created``: identifiers returned to this member elsewhere (by a worker-side
+        proxy, see `_WorkerMemberProvider`), which it owns as well.
+        """
         self.references = frozenset(identifiers)
+        release = (self.owned | set(created) | self.references) - self.references
+        self.owned = set(self.references)
         shared = getattr(self.backend, "set_checkpoint_references", None)
         if not callable(shared):
             return
-        members = _MEMBERS.get(id(self.dispatcher), [])
-        union: set[str] = set()
-        for proxy in members:
-            if proxy.references is not None:
-                union |= proxy.references
         with self.dispatcher.lock:
-            shared(frozenset(union))
+            states = getattr(self.backend, "_states", None)
+            if isinstance(states, dict):
+                shared(frozenset(states) - release)
+            else:  # a provider without a visible store: keep what any member references
+                union: set[str] = set()
+                for proxy in _MEMBERS.get(id(self.dispatcher), []):
+                    if proxy.references is not None:
+                        union |= proxy.references
+                shared(frozenset(union))
 
     def dump_state(self, directory: Path) -> dict[str, Any]:
         backend = self.backend
@@ -251,6 +273,7 @@ class MemberProvider:
             backend.load_state(directory, metadata)
             states = getattr(backend, "_states", None)
             if isinstance(states, dict):
+                self.owned.update(states)  # the member's checkpointed wavefunctions
                 for key, value in kept.items():
                     states.setdefault(key, value)
 
@@ -599,7 +622,10 @@ class _WorkerMemberProvider(MemberProvider):
         return None  # results are created, and kept, on the server
 
     def set_checkpoint_references(self, identifiers) -> None:
-        self.state.call("set_references", self.member, frozenset(identifiers))
+        # the server-side proxy releases only this member's own wavefunctions: tell it
+        # which ones were returned to this member since the last report
+        created, self.owned = frozenset(self.owned), set()
+        self.state.call("set_references", self.member, frozenset(identifiers), created)
 
     def dump_state(self, directory: Path) -> dict[str, Any]:
         return self.state.call("dump_state", self.member, Path(directory))

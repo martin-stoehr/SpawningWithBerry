@@ -20,6 +20,7 @@ from .base import (
     ElectronicStructureResult,
     ProviderCapabilities,
     WavefunctionState,
+    stored_payload,
 )
 
 
@@ -108,11 +109,7 @@ class PySCFProvider(BaseProvider):
         return fci, gto, mcscf, scf
 
     def _previous_payload(self, previous: WavefunctionState | None) -> dict[str, Any] | None:
-        if previous is None:
-            return None
-        if isinstance(previous.payload, dict):
-            return previous.payload
-        return self._states.get(previous.identifier)
+        return stored_payload(self._states, previous, "pyscf")
 
     @staticmethod
     def _rohf_nac_context(casscf):

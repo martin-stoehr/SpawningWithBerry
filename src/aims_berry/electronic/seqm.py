@@ -41,6 +41,7 @@ from .base import (
     ElectronicStructureResult,
     ProviderCapabilities,
     WavefunctionState,
+    stored_payload,
 )
 
 HARTREE_EV = 27.211386245988
@@ -265,11 +266,7 @@ class SeqmProvider(BaseProvider):
             self._states[wavefunction.identifier] = wavefunction.payload
 
     def _previous_payload(self, previous: WavefunctionState | None) -> dict[str, Any] | None:
-        if previous is None:
-            return None
-        if isinstance(previous.payload, dict):
-            return previous.payload
-        return self._states.get(previous.identifier)
+        return stored_payload(self._states, previous, "seqm")
 
     def dump_state(self, directory: Path) -> dict[str, Any]:
         states = self._states
@@ -824,13 +821,16 @@ class SeqmProvider(BaseProvider):
                         new_warm[molecule],
                         None if state_order_host is None else state_order_host[molecule],
                         active_space[molecule],
+                        warm_start is not None,
                     )
                 )
             except ElectronicStructureError as molecule_error:
                 outputs.append(molecule_error)
         return outputs
 
-    def _convergence_failure(self, exc_data: dict[str, Any], molecule: int) -> str:
+    def _convergence_failure(
+        self, exc_data: dict[str, Any], molecule: int, warm_started: bool = False
+    ) -> str:
         """What did not converge for `molecule`.  CVX runs no SCF (C0 comes from the guess Fock
         matrix): its flag covers the CVX-HF reference optimization and the final CVX states."""
         if self.excited_method != "cvx":
@@ -838,7 +838,13 @@ class SeqmProvider(BaseProvider):
         reasons = []
         reference = exc_data.get("converged")
         if reference is not None and not bool(reference[molecule]):
-            reasons.append("the CVX-HF reference (projected orbital optimization) did not converge")
+            start = "the previous step's solution" if warm_started else "scratch (no warm start)"
+            iterations = exc_data.get("iterations")
+            done = "" if iterations is None else f" in {int(iterations[molecule])} iterations"
+            reasons.append(
+                "the CVX-HF reference (projected orbital optimization) did not converge"
+                f"{done}, started from {start}"
+            )
         states = exc_data.get("states_not_converged")
         if states is not None and bool(states[molecule].any()):
             failed = torch.nonzero(states[molecule]).flatten().tolist()
@@ -952,11 +958,12 @@ class SeqmProvider(BaseProvider):
         warm: dict[str, Any] | None = None,
         state_order: list[int] | None = None,
         active_space: dict[str, Any] | None = None,
+        warm_started: bool = False,
     ) -> ElectronicStructureResult:
         nstate = len(request.states)
         if not converged:
             raise ElectronicStructureError(
-                self._convergence_failure(exc_data, molecule), retryable=False
+                self._convergence_failure(exc_data, molecule, warm_started), retryable=False
             )
         if (
             multiplicities is not None
@@ -1113,6 +1120,11 @@ class SeqmProvider(BaseProvider):
                 ),
                 "tracked_state_order": state_order,
                 "active_space": active_space,
+                "cvx": (
+                    _cvx_diagnostics(exc_data, molecule, warm_started)
+                    if self.excited_method == "cvx"
+                    else None
+                ),
                 "provider_events": provider_events,
                 "evaluated_nac_pairs": evaluated_pairs,
                 "screened_nac_pairs": screened_pairs,
@@ -1120,6 +1132,47 @@ class SeqmProvider(BaseProvider):
                 "timings": {"scf_seconds": timing["call_seconds"] / timing["batch_size"]},
             },
         ).validate(request)
+
+
+def _cvx_diagnostics(exc_data: dict[str, Any], molecule: int, warm_started: bool) -> dict[str, Any]:
+    """How the CVX-HF reference of `molecule` was found, for the run's records.
+
+    ``projects_lowest``: the projected orbital-Hessian vectors are the lowest roots at the solution
+    (CVX's definition); the root following of the optimization can end on a higher one, which is a
+    different solution of the same equations.
+    """
+    host = {
+        key: exc_data[key][molecule].tolist()
+        for key in (
+            "iterations",
+            "converged",
+            "n_proj",
+            "gradient_norm",
+            "initial_orbital_gap",
+            "hessian_eigenvalues",
+            "projected_eigenvalues",
+            "r_valid",
+        )
+        if torch.is_tensor(exc_data.get(key))
+    }
+    projected = [
+        value
+        for value, valid in zip(host.get("projected_eigenvalues", []), host.get("r_valid", []))
+        if valid
+    ]
+    lowest = sorted(host.get("hessian_eigenvalues", []))[: len(projected)]
+    return {
+        "warm_started": warm_started,
+        "iterations": host.get("iterations"),
+        "reference_converged": host.get("converged"),
+        "n_proj": host.get("n_proj"),
+        "gradient_norm_eV": host.get("gradient_norm"),
+        "initial_orbital_gap_eV": host.get("initial_orbital_gap"),
+        "projected_eigenvalues_eV": projected,
+        "lowest_hessian_eigenvalues_eV": host.get("hessian_eigenvalues"),
+        "projects_lowest": bool(projected)
+        and all(abs(a - b) < 1.0e-6 for a, b in zip(sorted(projected), lowest)),
+    }
 
 
 def _phase_wavefunction(wavefunction: dict[str, Any], phases: torch.Tensor) -> dict[str, Any]:
