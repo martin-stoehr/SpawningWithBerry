@@ -1,0 +1,31 @@
+# Ethylene SA-CASSCF(2,2)/6-31G* on S1 through PySCF: a short smoke run.
+system:
+  geometry: ethylene.xyz
+initial_conditions:
+  state: 1
+  seed: 8
+electronic:
+  provider: pyscf
+  states: 3
+  method: sa_casscf
+  pyscf:
+    scf_method: rhf
+    basis: 6-31g*
+    active_electrons: 2
+    active_orbitals: 2
+    state_weights: [0.3333333333333333, 0.3333333333333333, 0.3333333333333334]
+dynamics:
+  time_step: 0.2
+  simulation_time: 1.0
+  coupling_mode: nac
+spawning:
+  max_trajectories: 8
+output:
+  run_directory: run
+  observables:
+  - kind: bond
+    name: cc_distance
+    atoms: [0, 1]
+  - kind: dihedral
+    name: torsion
+    atoms: [2, 0, 1, 4]

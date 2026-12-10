@@ -30,6 +30,17 @@ def _parser() -> argparse.ArgumentParser:
     point.add_argument(
         "--geometry", type=Path, help="XYZ file in the input's units; default: the input's geometry"
     )
+    convert = commands.add_parser(
+        "convert", help="write an input (keyword format or YAML) as a YAML input"
+    )
+    convert.add_argument("input", type=Path)
+    convert.add_argument(
+        "-o", "--output", type=Path, help="YAML file to write (default: INPUT with .yaml; - prints)"
+    )
+    convert.add_argument(
+        "--defaults", action="store_true", help="write every field, also those at their default"
+    )
+    convert.add_argument("--force", action="store_true", help="overwrite an existing output")
     execute = commands.add_parser("run", help="start a simulation")
     execute.add_argument("input", type=Path)
     restart = commands.add_parser("restart", help="resume an exact checkpoint")
@@ -50,14 +61,14 @@ def _parser() -> argparse.ArgumentParser:
     ensemble.add_argument(
         "--seeds",
         help="initial-condition seeds, FIRST:STOP (STOP exclusive) or a comma-separated list; "
-        "default: the input's ensemble_seeds",
+        "default: the input's ensemble.seeds",
     )
     ensemble.add_argument(
         "--transport",
         choices=("auto", "threads", "processes", "serial"),
         help="threads: shared batches across members in one process; processes: members in "
         "worker processes, provider in this one; serial: independent runs one after "
-        "another; default: the input's ensemble_transport",
+        "another; default: the input's ensemble.transport",
     )
     ensemble.add_argument("--cpu-workers", type=int, help="worker processes (processes transport)")
     ensemble.add_argument(
@@ -70,7 +81,7 @@ def _parser() -> argparse.ArgumentParser:
         "--max-wait",
         type=float,
         help="seconds a pending batch waits for members still busy with other work; "
-        "default: the input's ensemble_max_wait",
+        "default: the input's ensemble.max_wait",
     )
     ensemble.add_argument("--restart", action="store_true", help="resume every member's checkpoint")
     analyze = commands.add_parser("analyze", help="export observables and plots")
@@ -131,6 +142,28 @@ def _validated_config(path: Path):
     return config, atoms, positions
 
 
+def _convert(args: argparse.Namespace) -> int:
+    from .config import dump_yaml
+
+    config = load_config(args.input)
+    to_stdout = args.output is not None and str(args.output) == "-"
+    output = args.output or args.input.with_suffix(".yaml")
+    if not to_stdout and output.resolve() == args.input.resolve():
+        raise SystemExit("aims-berry convert: the output would overwrite the input")
+    if not to_stdout and output.exists() and not args.force:
+        raise SystemExit(f"aims-berry convert: {output} exists (--force overwrites it)")
+    directory = Path.cwd() if to_stdout else output.resolve().parent
+    text = f"# aims-berry input, converted from {args.input.name}\n" + dump_yaml(
+        config, defaults=args.defaults, relative_to=directory
+    )
+    if to_stdout:
+        print(text, end="")
+        return 0
+    output.write_text(text)
+    print(output)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "version":
@@ -160,6 +193,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+    if args.command == "convert":
+        return _convert(args)
     if args.command == "single-point":
         from .single_point import single_point
 
@@ -178,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.seeds:
             config = config.with_changes(ensemble={"seeds": parse_seeds(args.seeds)})
         if not config.ensemble.seeds:
-            raise SystemExit("aims-berry ensemble: give --seeds or set ensemble_seeds in the input")
+            raise SystemExit("aims-berry ensemble: give --seeds or set ensemble.seeds in the input")
         overrides = {
             "cpu_workers": args.cpu_workers,
             "member_threads": args.member_threads,

@@ -11,7 +11,7 @@ SEEDS = (1234, 2718, 3141, 5772)
 
 
 def main() -> None:
-    base = load_config(HERE / "aims.in")
+    base = load_config(HERE / "aims.yaml")
     histories = []
     for seed in SEEDS:
         directory = HERE / f"run-seed-{seed}"

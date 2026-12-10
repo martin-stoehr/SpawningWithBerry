@@ -10,8 +10,8 @@ Current state, for reference:
 - **Restarts.** Checkpoints hold host arrays, so a run continues on another device.
 - **Batching.** All TBF and centroid evaluations of a step go to the provider in one
   batch (`evaluate_batch`).
-- **Ensembles.** Independent initial conditions share batches (`ensemble_seeds`,
-  `ensemble_transport auto|threads|processes|serial`).
+- **Ensembles.** Independent initial conditions share batches (`ensemble.seeds`,
+  `ensemble.transport: auto|threads|processes|serial`).
 - **Performance.** Ethylene OM3 FOMO-CASCI, 32 initial conditions on one A100: 7.3 s per
   20 au step (early times, mostly one TBF each), about 240 fs per initial condition per
   GPU hour. See [`ensemble-transport.md` §6](specs/ensemble-transport.md#6-measurements).
@@ -68,8 +68,8 @@ Several decisions below were made under the 1.1 s fixed cost and should be revis
 ### 1.6 GPU-side options
 - **CUDA graphs or streams** in the electronic-structure server. These help only once
   PySEQM's launch sequence is static and host overhead is small (ensemble-transport §2.4).
-- **Dynamics on the GPU.** The dynamics tensors are tiny, so `device cpu` with
-  `electronic_device cuda` is faster today. GPU dynamics would matter for large basis
+- **Dynamics on the GPU.** The dynamics tensors are tiny, so `dynamics.device: cpu` with
+  `electronic.device: cuda` is faster today. GPU dynamics would matter for large basis
   sets (many TBFs per member), which have not been tested.
 - **Lower precision.** Not considered so far (float64 throughout, by decision). If tried,
   it should start with the electronic structure only, validated against finite
@@ -104,7 +104,7 @@ These are workarounds in `electronic/seqm.py` that could be removed upstream:
 
 ### 2.2 Method validation
 - **FOMO-CASCI(2,2) for ethylene.** Chosen as a test method. A full production ensemble
-  (`examples/ethylene_seqm/production.in`, 250 fs) has not been run or compared with the
+  (`examples/ethylene_seqm/production.yaml`, 250 fs) has not been run or compared with the
   PySCF SA-CASSCF reference ([`ETHYLENE_PRODUCTION.md`](ETHYLENE_PRODUCTION.md)).
 - **CVX-NDDO.** Validated by finite differences and a 1000 au trajectory without spawning.
   S1 and S2 stay within a few mEh near planarity, so spawning and state assignment there

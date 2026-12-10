@@ -1,0 +1,61 @@
+# Production-length (250 fs) ethylene OM3 FOMO-CASCI(2,2) AIMS, one ensemble member.
+# Same protocol as ../ethylene_pyscf/production.yaml with the batched PySEQM provider.
+system:
+  geometry: ethylene_om3_casci.xyz   # Angstrom
+initial_conditions:
+  method: wigner
+  state: 1
+  seed: 87062
+  # S0 Hessian at the S0 minimum `geometry`, from the provider (PySEQM autodiff second
+  # derivatives of the electronic structure below); written to <run_directory>/initial_hessian.txt
+  hessian: provider
+electronic:
+  provider: seqm
+  states: 3
+  method: casci
+  interface:
+    # Start every SCF from the atomic guess: a density carried over from the previous
+    # step can trap the SCF on a metastable branch that later disappears (a jump).
+    warm_start_density: false
+  # PySEQM's seqm_parameters, as for a standalone PySEQM run.
+  seqm:
+    method: OM3
+    # FOMO-CASCI: Gaussian-broadened (erfc) occupations with Granucci's width
+    # w = 0.1 Eh, i.e. occ_kT = sqrt(2) w = 3.85 eV.  Plain RHF-CASCI(2,2) jumps
+    # where the (pi)^2 and (pi*)^2 RHF solutions cross near the twisted geometry.
+    occ_mode: 2
+    occ_kT: 3.85
+    scf_eps: 1.0e-10
+    # Damped mixing stays on the lowest RHF solution of twisted ethylene; the default
+    # accelerated converger (4) can land on a higher SCF solution there.
+    scf_converger: [0, 0.2]
+    casci_info:
+      active_mo_indices: homo:lumo
+continuity:
+  ci_root_overlap_min: 0.7
+  energy_gradient_tolerance: 1.0e-4   # Eh; a failure refines the TBF's nuclear step
+dynamics:
+  time_step: 20 au
+  simulation_time: 10335 au
+  coupling_time_step: 5 au
+  min_time_step: 0.001220703125 au
+  minimum_nuclear_time_step: 0.625 au
+  coupling_mode: nac
+  nac_gap_threshold: 0.0220495934
+spawning:
+  threshold: 0.007853981633974483
+  overlap_max: 0.6
+  max_trajectories: 32
+  max_energy_gap: 0.0220495934
+  pair_overlap_threshold: 0.001
+  overlap_threshold: 1.0e-4
+  regularization_threshold: 1.0e-4
+energy:
+  classical_policy: record
+  classical_tolerance: 0.005
+  classical_numerical_margin: 1.0e-8
+output:
+  run_directory: run-production
+  observables:
+  - {kind: bond, name: cc_distance, atoms: [0, 1]}
+  - {kind: dihedral, name: torsion_1, atoms: [2, 0, 1, 4]}

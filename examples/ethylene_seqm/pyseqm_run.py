@@ -7,8 +7,8 @@ each TBF's own warm start and state references (no cross-talk between TBFs), ali
 root phases from wavefunction overlaps, and converts eV/Angstrom to atomic units.
 
     cd examples/ethylene_seqm
-    python pyseqm_run.py                                  # aims-cvx.in next to this script
-    python pyseqm_run.py my.in --electronic-device cuda   # PySEQM on the GPU
+    python pyseqm_run.py                                  # aims-cvx.yaml next to this script
+    python pyseqm_run.py my.yaml --electronic-device cuda   # PySEQM on the GPU
     python pyseqm_run.py --simulation-time 100 --run-directory run-test
     python pyseqm_run.py --restart                        # continue from the checkpoint
 
@@ -25,7 +25,7 @@ import torch
 from aims_berry import load_config, run
 from aims_berry.electronic.seqm import SeqmProvider
 
-DEFAULT_INPUT = Path(__file__).parent / "aims-cvx.in"
+DEFAULT_INPUT = Path(__file__).parent / "aims-cvx.yaml"
 
 # OM3/CVX-NDDO: PySEQM's seqm_parameters, as for a standalone PySEQM run (the provider adds the
 # molecule's elements and n_states).

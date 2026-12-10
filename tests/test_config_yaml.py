@@ -126,19 +126,65 @@ def test_settings_are_read_only(tmp_path):
         config.with_changes(electronic={"states": 1})
 
 
-@pytest.mark.parametrize(
-    "example",
-    [
-        "examples/ethylene_seqm/aims.in",
-        "examples/ethylene_pyscf/production.in",
-        "examples/h3_pyscf/aims.in",
-    ],
-)
-def test_a_keyword_input_and_its_yaml_are_the_same_configuration(tmp_path, example):
-    legacy = load_config(ROOT / example)
+EXAMPLES = sorted(str(path.relative_to(ROOT)) for path in (ROOT / "examples").glob("*/*.yaml"))
+LEGACY = sorted((ROOT / "tests/data/legacy_examples").glob("*.in"))
+
+
+@pytest.mark.parametrize("legacy", LEGACY, ids=lambda path: path.stem)
+def test_each_example_is_its_former_keyword_input(legacy):
+    """The examples were keyword inputs (tests/data/legacy_examples/<example>__<name>.in); read
+    from the example's directory, each is the same configuration as its YAML replacement."""
+    directory, name = legacy.stem.split("__")
+    example = ROOT / "examples" / directory / f"{name}.yaml"
+    beside = example.with_name(f".legacy-test-{name}.in")
+    try:
+        beside.write_text(legacy.read_text())
+        keyword = load_config(beside)
+    finally:
+        beside.unlink(missing_ok=True)
+    assert keyword.with_changes(source=None) == load_config(example).with_changes(source=None)
+
+
+@pytest.mark.parametrize("example", EXAMPLES)
+def test_an_input_and_its_yaml_are_the_same_configuration(tmp_path, example):
+    original = load_config(ROOT / example)
     converted = tmp_path / "converted.yaml"
-    converted.write_text(dump_yaml(legacy))
-    assert load_config(converted).with_changes(source=legacy.source) == legacy
+    converted.write_text(dump_yaml(original))
+    assert load_config(converted).with_changes(source=original.source) == original
+    # Only the fields that differ from their defaults, paths relative to the input's directory.
+    beside = (ROOT / example).with_name("converted-test.yaml")
+    text = dump_yaml(original, defaults=False, relative_to=beside.parent)
+    assert str(ROOT) not in text
+    try:
+        beside.write_text(text)
+        assert load_config(beside).with_changes(source=original.source) == original
+    finally:
+        beside.unlink(missing_ok=True)
+
+
+def test_the_convert_command(tmp_path, capsys):
+    (tmp_path / "h.xyz").write_text("1\nh\nH 0 0 0\n")
+    keyword = tmp_path / "aims.in"
+    keyword.write_text(
+        "geometry h.xyz\nprovider pyscf\nnum_states 2\nbasis sto-3g\nspin 1\n"
+        "active_electrons 1\nactive_orbitals 2\ninitial_state 1\ntime_step 1 au\n"
+        "simulation_time 10 au\n"
+        "provider_option ci_root_overlap_min 0.7\n"
+    )
+    assert main(["convert", str(keyword)]) == 0
+    converted = tmp_path / "aims.yaml"
+    assert capsys.readouterr().out.strip() == str(converted)
+    data = load_yaml(converted.read_text())
+    assert data["system"] == {"geometry": "h.xyz", "spin": 1}
+    assert data["electronic"]["pyscf"]["basis"] == "sto-3g"
+    assert data["continuity"] == {"ci_root_overlap_min": 0.7}
+    assert load_config(converted).with_changes(source=None) == load_config(keyword).with_changes(
+        source=None
+    )
+    with pytest.raises(SystemExit, match="exists"):
+        main(["convert", str(keyword)])
+    assert main(["convert", str(keyword), "-o", "-", "--defaults"]) == 0
+    assert "dynamics:" in capsys.readouterr().out
 
 
 def test_validate_reads_a_yaml_input(tmp_path, capsys):
@@ -153,3 +199,16 @@ def test_validate_reads_a_yaml_input(tmp_path, capsys):
     assert main(["validate", str(path)]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["valid"] and report["states"] == 2
+
+
+def test_the_input_reference_documents_every_field():
+    import dataclasses
+
+    from aims_berry.config import _SECTIONS
+
+    text = (ROOT / "docs/input-reference.md").read_text()
+    for name, cls in _SECTIONS.items():
+        assert f"## `{name}`" in text
+        for field in dataclasses.fields(cls):
+            label = "`<provider>`" if (name, field.name) == ("electronic", "settings") else None
+            assert f"| {label or f'`{field.name}`'} |" in text, f"{name}.{field.name}"

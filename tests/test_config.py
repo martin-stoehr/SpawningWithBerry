@@ -87,7 +87,7 @@ def test_parser_reports_filename_and_line(tmp_path, extra, match):
 
 def test_ethylene_production_config_and_wigner_sample_are_reproducible():
     root = Path(__file__).parents[1]
-    config = load_config(root / "examples/ethylene_pyscf/production.in")
+    config = load_config(root / "examples/ethylene_pyscf/production.yaml")
     atoms, equilibrium = read_xyz(config.system.geometry, config.system.units)
     masses, _ = masses_and_widths(atoms, config.dynamics.gaussian_widths)
     hessian = read_hessian(
@@ -141,7 +141,7 @@ def test_ethylene_production_config_and_wigner_sample_are_reproducible():
 
 def test_ethylene_protocol_manifest_matches_production_controls():
     root = Path(__file__).parents[1]
-    config = load_config(root / "examples/ethylene_pyscf/production.in")
+    config = load_config(root / "examples/ethylene_pyscf/production.yaml")
     manifest = json.loads((root / "examples/ethylene_pyscf/protocol-manifest.json").read_text())
     canonical = manifest["canonical_aims_controls"]
     assert canonical["normal_time_step_au"] == 20

@@ -66,7 +66,7 @@ reported as 2e2o production.
 
 Valid-through-945-au numerical datasets and plots can be exported with
 `aims-berry analyze examples/ethylene_pyscf/run-production --input
-examples/ethylene_pyscf/production.in --output analysis`.
+examples/ethylene_pyscf/production.yaml --output analysis`.
 
 ## Current SA(3) recovery protocol
 
@@ -186,7 +186,7 @@ element approximation as a source of uncertainty. In accordance with the user's
 instruction to preserve rather than renormalize the TDSE solution, 0.005 Eh is now
 a recorded quantum-energy threshold. Norm, population sum, classical per-TBF
 energy, root/gauge continuity, and electronic convergence remain hard stops. Set
-`quantum_energy_policy error` to recover fail-fast research runs.
+`energy.quantum_policy: error` to recover fail-fast research runs.
 
 Finally, the same replay under one and six electronic workers exposed an arbitrary
 centroid-NAC sign at 992.5 au. Without pair-local transport, the coupling changed

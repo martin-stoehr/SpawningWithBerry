@@ -33,14 +33,27 @@ result = run(config, provider=provider)
 providers persist orbital/CI guesses or external checkpoint artifacts atomically with
 the simulation. Subclassing `BaseProvider` supplies no-op implementations.
 
-For large PySCF exploratory calculations, `provider_option density_fit true` enables
-PySCF density fitting; `provider_option density_fit_auxbasis NAME` optionally selects
-the auxiliary basis. It is opt-in because it changes the electronic approximation.
+## PySCF (`provider: pyscf`)
+
+The settings (`electronic.pyscf`) are `basis`, `scf_method` (`rhf`, `rohf`),
+`active_electrons`, `active_orbitals`, `state_weights` (one per state, summing to one; equal
+by default) and the options below; `system.charge` and `system.spin` give the molecule.
+
+```yaml
+electronic:
+  provider: pyscf
+  states: 3
+  method: sa_casscf
+  pyscf: {basis: 6-31g*, scf_method: rhf, active_electrons: 2, active_orbitals: 2, density_fit: true}
+```
+
+For large PySCF exploratory calculations, `density_fit: true` enables PySCF density fitting;
+`density_fit_auxbasis: NAME` optionally selects the auxiliary basis. It is opt-in because it
+changes the electronic approximation.
 
 SA-CASSCF roots are spin-purified by default to the multiplicity implied by `spin`.
 The result metadata records every root's measured `spin_squares`. Advanced workflows
-may set `provider_option spin_square VALUE`, `spin_penalty VALUE`, or disable the
-constraint with `provider_option fix_spin false`.
+may set `spin_square`, `spin_penalty`, or disable the constraint with `fix_spin: false`.
 
 PySCF adiabatic roots always remain in energy order. Phase/root continuity is
 measured with the many-electron determinant overlap transformed by the old/new
@@ -50,8 +63,11 @@ unitary polar/Procrustes rotation that maximally aligns the new active orbitals 
 the previous active orbitals and contragrediently transforms every CAS CI vector.
 It then phase-aligns each energy-ordered many-electron root. This persistent gauge
 transport changes only the wavefunction representation, not the physical CASSCF
-state. `provider_option ci_root_overlap_min VALUE` sets the minimum same-root
-overlap. Metadata contains `tracking_overlap` (physical orbital-aware overlap),
+state. The overlaps of the energy-ordered roots with the same roots of the previous step are
+reported as `ci_root_diagonal_overlaps`, which the driver checks against
+`continuity.ci_root_overlap_min`; `active_space_overlap_min` (a PySCF setting) is the minimum
+singular value of the old/new active-orbital overlap, a check the provider reports to the
+driver's `continuity.policy`. Metadata contains `tracking_overlap` (physical orbital-aware overlap),
 `active_orbital_rotation`, `aligned_active_overlap`, and both the pre-alignment
 `ci_coefficient_overlap` and post-alignment `aligned_ci_coefficient_overlap`.
 The Hungarian `root_assignment_suggestion` is diagnostic and never permutes
@@ -64,43 +80,65 @@ cannot change population transfer. These aligned NAC references are checkpointed
 with the corresponding centroid wavefunction histories. A gap-screened NAC remains
 unavailable and is not added to the phase history.
 
-## PySEQM (`provider seqm`): batched semiempirical CASCI and CVX
+## PySEQM (`provider: seqm`): batched semiempirical CASCI and CVX
 
-`provider seqm` uses [PySEQM](https://github.com/lanl/PYSEQM) on the simulation
-`device`. It implements `evaluate_batch`, so all TBF (or centroid) requests of one
-step are a single batched PySEQM calculation. Select the excited-state method with
-`electronic_method casci` (or `cvx`) and configure it with provider options:
+`provider: seqm` uses [PySEQM](https://github.com/lanl/PYSEQM) on `electronic.device`
+(default `dynamics.device`). It implements `evaluate_batch`, so all TBF (or centroid) requests
+of one step are a single batched PySEQM calculation.
 
-| Option | Default | Meaning |
+The settings (`electronic.seqm`) are PySEQM's `seqm_parameters`, as for a standalone PySEQM
+run; `aims-berry single-point` gives exactly the energies and gradients of that run. The
+excited-state block selects the method: `casci_info` (default) or `cvx_info` (PySEQM validates
+their options, e.g. `cvx_info: {n_proj: 2}`). The provider adds what depends on the molecule
+(`elements`) and on the setup (`n_states` from `electronic.states`, which counts the ground
+state), and these defaults:
+
+| Parameter | Default | Meaning |
 | --- | --- | --- |
 | `method` | `OM3` | semiempirical Hamiltonian |
-| `excited_method` | `electronic_method` | `casci` or `cvx` |
-| `active_mo_indices` | `homo:lumo` | CASCI active orbitals: `homo-x:lumo+y` window or explicit zero-based MO indices |
-| `mult_target` | `1` | CASCI target multiplicity; other roots are rejected |
 | `scf_eps` | `1e-10` | SCF convergence |
-| `scf_converger` | `0 0.2` | PySEQM converger; `0 ALPHA` is damped mixing, `4` the accelerated one |
+| `scf_converger` | `[0, 0.2]` | PySEQM converger; `[0, ALPHA]` is damped mixing, `[4, {}]` the accelerated one |
+| `casci_info.active_mo_indices` | `homo:lumo` | CASCI active orbitals: `homo-x:lumo+y` window or explicit zero-based MO indices |
+| `casci_info.mult_target` | `1` | CASCI target multiplicity; other roots are rejected |
+| `scf_backward` | `1` (CASCI) | PySEQM's SCF backward mode |
+| `cvx_info.gradients` | `analytic` | CVX gradients |
+| `smearing` | `erfc` (with `occ_mode: 2`) | FOMO occupations: `occ_mode: 2`, `occ_kT` in eV |
+
+`electronic.interface` holds aims-berry's per-basis-function settings of the provider:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `state_tracking` | `true` (not with FOMO) | per-TBF PySEQM state references (active-space matching) |
+| `warm_start` | `true` for CVX | start each CVX reference from the TBF's previous step |
 | `warm_start_density` | `false` | seed each SCF with the TBF's previous density |
-| `state_tracking` | `true` | per-TBF PySEQM state references (active-space matching) |
-| `ci_root_overlap_min` | `0` | minimum same-root overlap with the previous step |
-| `energy_gradient_consistency_tolerance` | `inf` | trapezoidal energy/gradient gate (Eh) |
-| `continuity_policy` | `error` | `error` refines the nuclear step; `record` only logs |
 | `active_space_selection` | `none` | active space of a basis function without history: `none` = `active_mo_indices`, `pi` = selected by pi character at its geometry |
 | `active_space_pi_atoms` | `auto` | zero-based input atoms carrying the pi system; `auto` = heavy atoms with three bonded neighbours |
 | `active_space_pi_ranking` | `weight` | `weight`: strongest pi character (complete pi spaces); `frontier`: pi MOs nearest the Fermi level |
 | `active_space_pi_min_weight` | `0.5` | pi-weight threshold of the `frontier` ranking |
 | `active_space_rotation` | `none` | `avas`: active orbitals are the block rotation best matching the tracked space (differentiable), not canonical MOs |
-| `cvx_<key>` | PySEQM default | CVX setting `cvx_info[<key>]` of PySEQM, e.g. `cvx_n_proj 2` (two projected orbital-Hessian vectors), `cvx_warm_root_check none`; names and values are validated by PySEQM |
+
+```yaml
+electronic:
+  provider: seqm
+  states: 3
+  interface: {warm_start_density: false}
+  seqm:
+    method: OM3
+    cvx_info: {n_proj: 2}
+```
+
+The continuity checks (`continuity` section) are the driver's; the provider reports the root
+overlaps with the previous step and, as events, what makes its surfaces jump.
 
 The seqm provider also supplies the ground-state Hessian (`ElectronicProperties.HESSIAN`,
-used by `hessian provider` for Wigner initial conditions): PySEQM's autodiff second
+used by `hessian: provider` for Wigner initial conditions): PySEQM's autodiff second
 derivatives, including the orbital response (CVX switches to its implicit `autograd`
 states). For a tracked CASCI the active space of a regular evaluation at that geometry is
 pinned (`seqm_parameters(around=...)`, with AVAS if configured), so the Hessian belongs to
 the dynamics' surface. Hessians are cached per geometry, so ensemble members starting from
 the same reference share one calculation.
 
-`num_states` counts the ground state. PySEQM keeps cross-call state for a fixed
-batch; aims-berry instead stores each TBF's (and centroid's) detached PySEQM
+PySEQM keeps cross-call state for a fixed batch; aims-berry instead stores each TBF's (and centroid's) detached PySEQM
 wavefunction, state reference, and optional density in its `WavefunctionState`, so
 batches may change composition freely and checkpoints restore continuity on any
 device. Root phases follow the previous step of the same TBF, exactly as for PySCF.
@@ -127,8 +165,8 @@ CVX projects the lowest orbital-Hessian roots (one, or two while their gap is be
 `metadata["cvx"]`: warm start, iterations, projected vectors, the projected and lowest Hessian
 eigenvalues, whether the lowest are projected, and whether PySEQM had to re-select them. A
 basis function's surfaces jump where these change between its steps; the provider reports
-both kinds with an event, and a failed energy/gradient gate on such a step names the cause and
-the remedy (`provider_option cvx_n_proj 2`):
+both kinds with an event, and a failed energy/gradient check on such a step names the cause and
+the remedy (`cvx_info: {n_proj: 2}`):
 
 * `seqm_cvx_projection_change`: the number of projected vectors changed (1 -> 2 or back);
 * `seqm_cvx_lowest_root_change`: the roots followed from the previous step were not the lowest at
@@ -152,19 +190,19 @@ those a `seed` (see `ElectronicStructureRequest`): a spawned child gets its pare
 wavefunction and a new centroid pair one of its TBFs', and the provider starts them
 on that relative's tracked active space and state labels, and from its warm start
 (`warm_start`, on by default for CVX: the reference rotation `kappa`, the followed
-Hessian modes `r`, and `C0`). A seed is not a history: the continuity gates (root
-overlaps, energy/gradient consistency) do not apply to it.
+Hessian modes `r`, and `C0`). A seed is not a history: the continuity checks (root
+overlaps, energy/gradient consistency) do not compare against it.
 
 That leaves the initial TBFs. A static index list describes the intended orbitals
 only at the geometry it was determined at, which breaks whenever the active space is
 not a contiguous frontier block (pi orbitals interleaved with sigma orbitals, as in
-polyenes and protonated Schiff bases). `active_space_selection pi` chooses the space
+polyenes and protonated Schiff bases). `active_space_selection: pi` chooses the space
 at the TBF's own geometry instead: one extra SCF (same reference as the CASCI call)
 gives the canonical MOs, each pi atom gets a local p_perp axis (the normal of its
 three neighbours' plane, well defined however the molecule twists), and the
 `n_occ`/`n_virt` MOs of largest pi population are selected, with `n_occ`/`n_virt`
 taken from `active_mo_indices` (e.g. `homo-2:lumo+2` for a [6,6] space). With
-`active_space_rotation avas` the seed is instead the `n_occ`/`n_virt` rotations of
+`active_space_rotation: avas` the seed is instead the `n_occ`/`n_virt` rotations of
 largest pi population within the occupied and the virtual block (AVAS proper:
 eigenvectors of the projector onto the p_perp AOs). Away from planarity sigma/pi
 mixing spreads the pi character over many canonical MOs: for a 300 K Wigner sample
@@ -173,7 +211,7 @@ orbitals 5.97. The choice
 is logged as a `seqm_active_space` event (`run/readable/events.jsonl`) with the
 selected indices and their pi weights; every inherited space is logged the same way
 with `source seed`. Selection needs `state_tracking`, hence an RHF reference (it is
-not available with `fomo_kT`), and the s,p orbital layout (no d shells).
+not available with FOMO occupations), and the s,p orbital layout (no d shells).
 
 A CASCI energy is not invariant to rotations between active and inactive orbitals.
 With canonical MOs as the active orbitals, any near-degeneracy across that boundary
@@ -181,7 +219,7 @@ therefore makes the surface stiff and spiky: the canonical pair rotates rapidly
 with the geometry and the energy follows. For planar PSB3 the highest pi* of the
 [6,6] space lies 0.02 eV from a sigma*, and an out-of-plane wag gives a CASCI S0
 curvature of 25.8 Eh/bohr^2 against 0.05 for RHF (S0 "frequencies" up to
-22000 cm^-1). `active_space_rotation avas` takes the active orbitals instead from
+22000 cm^-1). `active_space_rotation: avas` takes the active orbitals instead from
 the rotation of the occupied and of the virtual block that best reproduces the
 tracked reference space (PySEQM's AVAS-like matching, `avas_response`: the forces
 include the motion of the active/inactive boundary). The surface then follows the
@@ -196,11 +234,18 @@ step.
 settings with `result`'s active space pinned the same way, for preparatory PySEQM
 calculations (optimization, Hessian) on the dynamics' surface.
 
-```text
-electronic_method casci
-charge 1
-provider_option active_mo_indices homo-2:lumo+2     # size of the space: [6,6]
-provider_option active_space_selection pi
-provider_option active_space_pi_atoms 0 1 2 3 4 5   # or auto
-provider_option active_space_rotation avas
+```yaml
+system:
+  geometry: psb3.xyz
+  charge: 1
+electronic:
+  provider: seqm
+  states: 3
+  interface:
+    active_space_selection: pi
+    active_space_pi_atoms: [0, 1, 2, 3, 4, 5]   # or auto
+    active_space_rotation: avas
+  seqm:
+    method: OM3
+    casci_info: {active_mo_indices: homo-2:lumo+2}   # size of the space: [6,6]
 ```

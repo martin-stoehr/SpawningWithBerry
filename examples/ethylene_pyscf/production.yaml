@@ -1,0 +1,80 @@
+# Production-length analogue of the original PySpawn ethylene example.
+system:
+  geometry: ethylene.xyz   # Angstrom
+initial_conditions:
+  method: wigner
+  state: 1
+  seed: 87062
+  hessian: ethylene_mp2_631gstar_hessian.txt
+  hessian_units: hartree/bohr^2
+electronic:
+  provider: pyscf
+  states: 3
+  method: sa_casscf
+  pyscf:
+    scf_method: rhf
+    basis: 6-31g*
+    active_electrons: 2
+    active_orbitals: 2
+    state_weights: [0.3333333333333333, 0.3333333333333333, 0.3333333333333334]
+    density_fit: true
+    max_memory: 2500
+    scf_conv_tol: 1.0e-9
+    casscf_conv_tol: 1.0e-8
+    casscf_max_cycle: 50
+    spin_penalty: 0.5
+    multistart_external_orbitals: 1
+    orbital_selection: overlap
+    active_space_overlap_min: 0.7
+  workers: 1
+continuity:
+  ci_root_overlap_min: 0.7
+  # Local trapezoidal force/energy consistency controls adaptive Verlet refinement.
+  # Keep this much tighter than the global 0.005-Eh diagnostic hard stop.
+  energy_gradient_tolerance: 1.0e-4
+  # Complete the paper-style ensemble even when a converged SA-CASSCF solution
+  # changes electronic character. Every threshold crossing remains in metadata.
+  policy: record
+dynamics:
+  time_step: 20 au
+  simulation_time: 10335 au
+  coupling_time_step: 5 au
+  min_time_step: 0.001220703125 au
+  minimum_nuclear_time_step: 0.625 au
+  coupling_mode: nac
+  quantum_integrator: cayley
+  nac_gap_threshold: 0.0220495934
+spawning:
+  strategy: nac
+  # Spawn on the physical electronic mixing rate |d_IJ . v|.  The value below
+  # matches the published PySpawn ethylene example; it is a basis-convergence
+  # control, not a surrogate for the nonadiabatic dynamics.
+  metric: projected
+  threshold: 0.007853981633974483
+  population: 0.001
+  overlap_max: 0.6
+  cooldown: 0
+  max_trajectories: 32
+  max_energy_gap: 0.0220495934
+  pair_overlap_threshold: 0.001
+  overlap_threshold: 1.0e-4
+  regularization_threshold: 1.0e-4
+energy:
+  tolerance: 0.005
+  quantum_policy: record
+  classical_policy: record
+  classical_tolerance: 0.005
+  classical_numerical_margin: 1.0e-8
+  norm_tolerance: 1.0e-6
+  cumulative_norm_tolerance: 1.0e-8
+output:
+  every: 1
+  run_directory: run-production
+  observables:
+  - {kind: bond, name: cc_distance, atoms: [0, 1]}
+  - {kind: bond, name: ch_migration_0_4, atoms: [0, 4]}
+  - {kind: bond, name: ch_migration_0_5, atoms: [0, 5]}
+  - {kind: bond, name: ch_migration_1_2, atoms: [1, 2]}
+  - {kind: bond, name: ch_migration_1_3, atoms: [1, 3]}
+  - {kind: dihedral, name: torsion_1, atoms: [2, 0, 1, 4]}
+  - {kind: dihedral, name: torsion_2, atoms: [3, 0, 1, 5]}

@@ -5,7 +5,7 @@ backend, the C-C and H-C-C-H observables, state gap/population output, and resta
 It is intentionally a slower integration workload rather than part of the fast test
 suite.
 
-`production.in` follows one initial condition for 10335 au (250 fs), matching the
+`production.yaml` follows one initial condition for 10335 au (250 fs), matching the
 trajectory duration used by Tao, Levine, and Martinez for their CASSCF/MS-CASPT2
 ethylene comparison. It uses a ground-state harmonic Wigner sample and spin-pure,
 density-fitted PySCF. The sourced production protocol is recorded in
@@ -102,7 +102,7 @@ The rolling status, call counts, memory use, and makespan estimate are written t
 - Quantum-energy excursions are stored rather than corrected. The exact seed-87063
   replay gives the same 5.83-mEh SPA0 Hamiltonian excursion at 0.625, 0.3125, and
   0.15625 au, while its metric norm remains converged. Production therefore uses
-  `quantum_energy_policy record`: it never rescales coefficients, and all raw
+  `energy.quantum_policy: record`: it never rescales coefficients, and all raw
   values remain available for analysis. Classical energy, norm, population sum,
   electronic continuity, and replay consistency retain hard failure gates.
 - Centroid NAC phases are parallel-transported independently for every active TBF

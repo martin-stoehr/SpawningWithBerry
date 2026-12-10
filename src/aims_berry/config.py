@@ -618,13 +618,82 @@ def load_yaml(text: str) -> Any:
     return yaml.load(text, Loader=_yaml_loader())
 
 
-def dump_yaml(config: SimulationConfig) -> str:
-    """The configuration as a YAML input (all sections, defaults included)."""
+def dump_yaml(
+    config: SimulationConfig, *, defaults: bool = True, relative_to: str | Path | None = None
+) -> str:
+    """The configuration as a YAML input that loads back to the same configuration.
+
+    ``defaults=False`` leaves out the fields at their default (and sections left empty), which
+    gives the input as a person would write it.  ``relative_to``: the directory the input will be
+    in; paths inside it are written relative to it (they are read relative to the input).
+    """
     import yaml
 
-    data = config.to_dict()
-    data.pop("source", None)
-    return yaml.safe_dump(data, sort_keys=False, default_flow_style=None, width=100)
+    base = None if relative_to is None else Path(relative_to).expanduser().resolve()
+    data: dict[str, Any] = {}
+    for name in _SECTIONS:
+        section = getattr(config, name)
+        values: dict[str, Any] = {}
+        for field in dataclasses.fields(section):
+            value = getattr(section, field.name)
+            if not defaults and field.name not in _ALWAYS_WRITTEN.get(name, ()):
+                if field.default is not dataclasses.MISSING and _same(value, field.default):
+                    continue
+                if field.default_factory is not dataclasses.MISSING and _same(
+                    value, field.default_factory()
+                ):
+                    continue
+            values[field.name] = _plain(_relative(value, base))
+        if name == "electronic":
+            values[section.provider] = values.pop("settings", {})
+        if values or defaults:
+            data[name] = values
+    return yaml.dump(data, Dumper=_yaml_dumper(), sort_keys=False, width=100)
+
+
+def _yaml_dumper():
+    """Mappings as blocks, lists of scalars inline (``atoms: [0, 1]``)."""
+    import yaml
+
+    class Dumper(yaml.SafeDumper):
+        pass
+
+    def sequence(dumper, value):
+        inline = all(not isinstance(item, (Mapping, list, tuple)) for item in value)
+        return dumper.represent_sequence("tag:yaml.org,2002:seq", value, flow_style=inline)
+
+    def mapping(dumper, value):
+        return dumper.represent_mapping("tag:yaml.org,2002:map", value.items(), flow_style=False)
+
+    Dumper.add_representer(list, sequence)
+    Dumper.add_representer(dict, mapping)
+    return Dumper
+
+
+# Written even at their default: what a reader needs to know which calculation an input is.
+_ALWAYS_WRITTEN = {
+    "system": ("geometry",),
+    "electronic": ("provider", "states", "method", "settings"),
+}
+
+
+def _same(value: Any, default: Any) -> bool:
+    if isinstance(value, Mapping) and isinstance(default, Mapping):
+        return dict(value) == dict(default)
+    try:
+        return bool(value == default) and type(value) is type(default)
+    except Exception:  # incomparable values are not the default
+        return False
+
+
+def _relative(value: Any, base: Path | None) -> Any:
+    if base is None:
+        return value
+    if isinstance(value, Path):
+        return value.relative_to(base) if value.is_relative_to(base) else value
+    if isinstance(value, tuple):
+        return tuple(_relative(item, base) for item in value)
+    return value
 
 
 def load_config(path: str | Path) -> SimulationConfig:

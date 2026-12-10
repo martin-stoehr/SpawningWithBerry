@@ -22,7 +22,7 @@ ELECTRONIC_SLOTS = PHYSICAL_CORES // ELECTRONIC_THREADS
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", type=Path, default=Path(__file__).with_name("production.in"))
+    parser.add_argument("--input", type=Path, default=Path(__file__).with_name("production.yaml"))
     parser.add_argument("--count", type=int, default=13)
     parser.add_argument("--first-seed", type=int, default=87062)
     parser.add_argument("--parallel-members", type=int, default=6)

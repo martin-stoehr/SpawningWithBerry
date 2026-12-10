@@ -34,7 +34,7 @@ Run SpawnWithBerry from the example directory, then compare:
 
 ```bash
 cd ..
-../../.venv/bin/aims-berry run spawnwithberry.in
+../../.venv/bin/aims-berry run spawnwithberry.yaml
 ../../.venv/bin/python compare.py
 ```
 

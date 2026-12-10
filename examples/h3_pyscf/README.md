@@ -1,6 +1,6 @@
 # H3 PySCF benchmark
 
-`aims.in` is a fast SA(2)-CASSCF(3e,3o)/STO-3G doublet calculation with analytic
+`aims.yaml` is a fast SA(2)-CASSCF(3e,3o)/STO-3G doublet calculation with analytic
 PySCF gradients and NACs. It deliberately starts near the H3 conical-intersection
 seam, displaced by 0.03 bohr to avoid the singular analytic NAC exactly at the
 degeneracy, so a short run exercises spawning, HDF5 history, and exact restart.

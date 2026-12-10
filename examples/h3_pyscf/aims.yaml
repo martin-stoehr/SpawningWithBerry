@@ -1,0 +1,32 @@
+# H3 SA-CASSCF(3,3)/STO-3G through PySCF: a short smoke run.
+system:
+  geometry: h3.xyz
+  spin: 1
+initial_conditions:
+  state: 1
+  seed: 1234
+  momenta: momenta.txt
+electronic:
+  provider: pyscf
+  states: 2
+  method: sa_casscf
+  pyscf:
+    scf_method: rohf
+    basis: sto-3g
+    active_electrons: 3
+    active_orbitals: 3
+    state_weights: [0.5, 0.5]
+dynamics:
+  time_step: 0.1
+  simulation_time: 0.4
+spawning:
+  max_trajectories: 32
+output:
+  run_directory: run
+  observables:
+  - kind: bond
+    name: h3_bond
+    atoms: [0, 1]
+  - kind: angle
+    name: h3_angle
+    atoms: [0, 1, 2]

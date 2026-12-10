@@ -16,10 +16,10 @@ and gauge-invariance work.
 python -m venv .venv
 . .venv/bin/activate
 pip install -e '.[all,dev]'
-aims-berry validate examples/h3_pyscf/aims.in
-aims-berry run examples/h3_pyscf/aims.in
+aims-berry validate examples/h3_pyscf/aims.yaml
+aims-berry run examples/h3_pyscf/aims.yaml
 aims-berry analyze examples/h3_pyscf/run/simulation.h5 \
-  --input examples/h3_pyscf/aims.in --output examples/h3_pyscf/analysis
+  --input examples/h3_pyscf/aims.yaml --output examples/h3_pyscf/analysis
 ```
 
 Every run also maintains a human-readable mirror by default:
@@ -45,7 +45,7 @@ remains the authoritative full-array record. The `.dat` variants are
 space-delimited plaintext with `#` header lines; CSV remains available for
 spreadsheet/dataframe tools. Existing histories can be exported
 without rerunning dynamics using `aims-berry export-readable run/simulation.h5
---output run/readable`. Set `write_readable false` to disable the live mirror.
+--output run/readable`. Set `output: {readable: false}` to disable the live mirror.
 
 Check exactly which release and source revision is running:
 
@@ -70,12 +70,15 @@ Python callers use the same entry point:
 ```python
 from aims_berry import load_config, run
 
-result = run(load_config("examples/h3_pyscf/aims.in"))
+result = run(load_config("examples/h3_pyscf/aims.yaml"))
 ```
 
-The input is line-oriented: one snake-case keyword followed by space-delimited
-values. `#` begins a comment and shell-style quoted paths are supported. Atomic units
-and zero-based state/atom indices are the defaults. See
+The input is YAML with one section per component (`system`, `initial_conditions`,
+`electronic`, `continuity`, `dynamics`, `spawning`, `energy`, `ensemble`, `output`). The
+`electronic` section is the provider's setup as if run standalone (`aims-berry single-point`
+evaluates it alone); everything else configures the dynamics driver. Atomic units and
+zero-based state/atom indices are the defaults; `aims-berry convert` turns an input of the
+former keyword format into YAML. See
 [the input reference](docs/input-reference.md), [provider guide](docs/providers.md),
 and [legacy migration map](docs/migration.md).
 The [corroboration report](docs/corroboration.md) records the quantitative comparison
@@ -115,7 +118,7 @@ The provider returns atomic-unit arrays with these conventions:
 | Gradients | `(nstate, natom, 3)` | `dE/dR`, not negative forces |
 | NACs | `(nstate, nstate, natom, 3)` | Complex `d[i,j] = <psi_i|grad psi_j>` |
 | State overlaps | `(nstate, nstate)` | Complex `<psi_i(old)|psi_j(new)>` |
-| Hessian (optional) | `(3*natom, 3*natom)` | `d2E/dR2` of the active state, for `hessian provider` |
+| Hessian (optional) | `(3*natom, 3*natom)` | `d2E/dR2` of the active state, for `hessian: provider` |
 
 NACs must be anti-Hermitian in their state indices: `d[i,j] =
 -conj(d[j,i])`. All returned values are checked for shape and finiteness before they
@@ -170,7 +173,7 @@ provider = CallableProvider(
         complex_values=True,
     ),
 )
-config = load_config("aims.in")
+config = load_config("aims.yaml")
 result = run(config, provider=provider)
 print(result.history)
 ```
@@ -208,34 +211,37 @@ def make_provider(config):
     )
 ```
 
-Then select that factory in `aims.in`:
+Then select that factory in `aims.yaml`:
 
-```text
-provider custom
-provider_option factory engine_adapter:make_provider
-
-geometry molecule.xyz
-geometry_units angstrom
-num_states 2
-initial_state 1
-time_step 10 au
-simulation_time 5000 au
-initial_condition file
-
-electronic_method custom
-coupling_mode nac
-spawn_threshold 0.01
-population_to_spawn 0.001
-spawn_cooldown 50
-max_trajectories 32
-run_directory run
+```yaml
+system:
+  geometry: molecule.xyz
+initial_conditions:
+  state: 1
+electronic:
+  provider: custom
+  states: 2
+  method: custom
+  custom:
+    factory: engine_adapter:make_provider
+dynamics:
+  time_step: 10 au
+  simulation_time: 5000 au
+  coupling_mode: nac
+spawning:
+  threshold: 0.01
+  population: 0.001
+  cooldown: 50
+  max_trajectories: 32
+output:
+  run_directory: run
 ```
 
 Run and restart it using the same commands as a built-in backend:
 
 ```bash
-aims-berry validate aims.in
-aims-berry run aims.in
+aims-berry validate aims.yaml
+aims-berry run aims.yaml
 aims-berry restart run/checkpoint
 ```
 
@@ -255,14 +261,14 @@ ProviderCapabilities(
 )
 ```
 
-Set `coupling_mode npi`, or use `coupling_mode auto` to prefer certified overlaps
+Set `dynamics.coupling_mode: npi`, or use `auto` to prefer certified overlaps
 and fall back to analytic NACs when the provider supports only NACs. The driver
 performs state assignment, phase alignment, and degenerate-subspace transport.
 
 ### Requirements for an MLIP
 
 A conventional single-surface energy/force MLIP can run one-state Gaussian dynamics
-with `num_states 1`, but it cannot produce nonadiabatic spawning by itself. A
+with `electronic.states: 1`, but it cannot produce nonadiabatic spawning by itself. A
 multi-state AIMS run requires, at every requested geometry:
 
 1. energies for every configured state and gradients for the states selected by
