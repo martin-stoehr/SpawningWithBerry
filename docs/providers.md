@@ -89,6 +89,7 @@ step are a single batched PySEQM calculation. Select the excited-state method wi
 | `active_space_pi_ranking` | `weight` | `weight`: strongest pi character (complete pi spaces); `frontier`: pi MOs nearest the Fermi level |
 | `active_space_pi_min_weight` | `0.5` | pi-weight threshold of the `frontier` ranking |
 | `active_space_rotation` | `none` | `avas`: active orbitals are the block rotation best matching the tracked space (differentiable), not canonical MOs |
+| `cvx_<key>` | PySEQM default | CVX setting `cvx_info[<key>]` of PySEQM, e.g. `cvx_n_proj 2` (two projected orbital-Hessian vectors), `cvx_warm_root_check none`; names and values are validated by PySEQM |
 
 The seqm provider also supplies the ground-state Hessian (`ElectronicProperties.HESSIAN`,
 used by `hessian provider` for Wigner initial conditions): PySEQM's autodiff second
@@ -118,8 +119,24 @@ pyramidalization changes E0 by -0.04 eV at a gap of 0.12 eV and by -0.73 eV at
 0.006 eV, against about -0.01 eV from the geometry itself; at exactly 90 deg C0 is not
 unique, and the energy is 0.76 eV below the 89.99 deg value. PySEQM warns when the gap is
 below `cvx_info["c0_gap_warning"]` (0.2 eV) and reports it per molecule in
-`exc_data["initial_orbital_gap"]`. A warm start does not help: it reorders and
-re-signs C0, but cannot change the space C0 spans.
+`exc_data["initial_orbital_gap"]`. A warm start does not help: it rotates C0 within
+its occupied and virtual blocks onto the previous C0, but cannot change the space C0 spans.
+
+CVX projects the lowest orbital-Hessian roots (one, or two while their gap is below
+`cvx_info["gap_threshold"]`). Every result records how its reference was found in
+`metadata["cvx"]`: warm start, iterations, projected vectors, the projected and lowest Hessian
+eigenvalues, whether the lowest are projected, and whether PySEQM had to re-select them. A
+basis function's surfaces jump where these change between its steps; the provider reports
+both kinds with an event, and a failed energy/gradient gate on such a step names the cause and
+the remedy (`provider_option cvx_n_proj 2`):
+
+* `seqm_cvx_projection_change`: the number of projected vectors changed (1 -> 2 or back);
+* `seqm_cvx_lowest_root_change`: the roots followed from the previous step were not the lowest at
+  convergence, and PySEQM re-selected the lowest (`cvx_info["warm_root_check"]`, default `warn`).
+
+Cold starts (no history) follow the roots of C0 by overlap for `cvx_info["cold_overlap_iterations"]`
+(4) iterations and take the lowest from then on: the roots of C0 bear no relation to those at
+the solution.
 
 CVX runs no SCF (C0 comes from the guess Fock matrix), so a convergence failure names what failed:
 the CVX-HF reference (projected orbital optimization) and/or which CVX states (final

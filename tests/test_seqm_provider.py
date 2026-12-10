@@ -302,6 +302,49 @@ def test_cvx_results_record_how_the_reference_was_found(cvx):
     json.dumps(second.metadata["cvx"])  # stored with the run's history
 
 
+def test_cvx_provider_options_reach_pyseqm():
+    provider = SeqmProvider(
+        num_states=3,
+        excited_method="cvx",
+        scf_converger=[4, {}],
+        options={"cvx_n_proj": 2, "cvx_auto_n_proj": False, "cvx_gradients": "analytic"},
+    )
+    info = provider.seqm_parameters([6, 6, 1, 1, 1, 1])["cvx_info"]
+    assert (info["n_proj"], info["auto_n_proj"], info["gradients"]) == (2, False, "analytic")
+    result = provider.evaluate(_request(_distorted(seed=11, scale=0.05)))
+    assert result.metadata["cvx"]["n_proj"] == 2
+
+
+def test_a_reselected_lowest_cvx_root_is_an_event(cvx):
+    """A warm start that follows a mode which is not the lowest any more: PySEQM re-selects the lowest
+    (warm_root_check), and the provider reports it; a failed continuity gate would say why."""
+    geometry = _distorted(seed=11, scale=0.05)
+    two = SeqmProvider(
+        num_states=3, excited_method="cvx", scf_converger=[4, {}], options={"cvx_n_proj": 2}
+    ).evaluate(_request(geometry))
+    warm = dict(two.wavefunction.payload["warm_start"])
+    second = torch.zeros_like(warm["r"])
+    second[0] = warm["r"][1]  # follow the second mode with one projected vector
+    warm["r"] = second
+    first = cvx.evaluate(_request(geometry))
+    previous = dataclasses.replace(
+        first.wavefunction, payload={**first.wavefunction.payload, "warm_start": warm}
+    )
+    result = cvx.evaluate(_request(geometry, previous=previous))
+    assert result.metadata["cvx"]["lowest_root_reselected"]
+    assert result.metadata["cvx"]["projects_lowest"]
+    (event,) = [
+        e for e in result.metadata["provider_events"] if e["kind"] == "seqm_cvx_lowest_root_change"
+    ]
+    assert event["hessian_gap_eV"] > 0 and event["n_proj"] == 1
+    json.dumps(event)
+    assert not first.metadata["cvx"]["lowest_root_reselected"]
+    from aims_berry.electronic.seqm import _lowest_root_change_note
+
+    note = _lowest_root_change_note(event)
+    assert "lowest orbital-Hessian mode" in note and "cvx_n_proj 2" in note
+
+
 def test_a_change_of_projected_cvx_vectors_is_an_event(cvx):
     """PySEQM decides the number of projected vectors per call; a TBF whose number differs from its
     previous step's gets an event (both directions), and a failed continuity gate names the change."""

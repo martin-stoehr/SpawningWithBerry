@@ -240,10 +240,17 @@ class SeqmProvider(BaseProvider):
                 "active_mo_indices": active_mo_indices,
             }
         else:
+            # provider_option cvx_<key> VALUE sets PySEQM's cvx_info[<key>] (validated by PySEQM)
             parameters["cvx_info"] = {
                 "n_states": self.num_states,
-                "gradients": str(self.options.get("cvx_gradients", "analytic")),
+                "gradients": "analytic",
+                **{
+                    key[len("cvx_") :]: value
+                    for key, value in self.options.items()
+                    if key.startswith("cvx_")
+                },
             }
+            parameters["cvx_info"]["gradients"] = str(parameters["cvx_info"]["gradients"])
         self._base_parameters = parameters
         self._ElectronicStructure = ElectronicStructure
         self._engines: dict[tuple[int, ...], tuple[dict[str, Any], Any]] = {}
@@ -1047,6 +1054,7 @@ class SeqmProvider(BaseProvider):
             else None
         )
         projection_change = _projection_change(previous, cvx_record)
+        root_change = _lowest_root_change(cvx_record)
         residuals = None
         if (
             gradients is not None
@@ -1073,7 +1081,8 @@ class SeqmProvider(BaseProvider):
                         raise ElectronicStructureError(
                             "seqm energy/gradient continuity failure: "
                             f"residuals={residuals}, tolerance={self.energy_gradient_tolerance}"
-                            + _projection_change_note(projection_change),
+                            + _projection_change_note(projection_change)
+                            + _lowest_root_change_note(root_change),
                             retryable=False,
                         )
                     continuity_warnings.append(
@@ -1110,8 +1119,9 @@ class SeqmProvider(BaseProvider):
             and active_space["source"] != "previous"
         ):
             provider_events.append({"kind": "seqm_active_space", **active_space})
-        if projection_change is not None:
-            provider_events.append({**projection_change, "energy_gradient_residuals": residuals})
+        for change in (projection_change, root_change):
+            if change is not None:
+                provider_events.append({**change, "energy_gradient_residuals": residuals})
         return ElectronicStructureResult(
             energies=energies,
             gradients=gradients,
@@ -1159,6 +1169,7 @@ def _cvx_diagnostics(exc_data: dict[str, Any], molecule: int, warm_started: bool
             "hessian_eigenvalues",
             "projected_eigenvalues",
             "r_valid",
+            "lowest_root_reselected",
         )
         if torch.is_tensor(exc_data.get(key))
     }
@@ -1179,6 +1190,7 @@ def _cvx_diagnostics(exc_data: dict[str, Any], molecule: int, warm_started: bool
         "lowest_hessian_eigenvalues_eV": host.get("hessian_eigenvalues"),
         "projects_lowest": bool(projected)
         and all(abs(a - b) < 1.0e-6 for a, b in zip(sorted(projected), lowest)),
+        "lowest_root_reselected": bool(host.get("lowest_root_reselected", False)),
     }
 
 
@@ -1213,7 +1225,36 @@ def _projection_change_note(change: dict[str, Any] | None) -> str:
         f"; the number of projected CVX vectors changed {change['from_n_proj']} -> "
         f"{change['to_n_proj']} at this step"
         + ("" if gap is None else f" (lambda_2 - lambda_1 = {gap:.3f} eV)")
-        + ", which makes the CVX surfaces jump"
+        + ", which makes the CVX surfaces jump: project two vectors throughout "
+        "(provider_option cvx_n_proj 2) to keep them continuous"
+    )
+
+
+def _lowest_root_change(cvx_record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """PySEQM re-selected the lowest orbital-Hessian roots of a warm start (cvx_info warm_root_check):
+    the roots followed from the previous step were not the lowest any more, so the lowest mode changed
+    since then. The surfaces stay those of the lowest roots; whether they jump is for the continuity
+    gate to say."""
+    if cvx_record is None or not cvx_record.get("lowest_root_reselected"):
+        return None
+    lowest = sorted(cvx_record["lowest_hessian_eigenvalues_eV"] or [])
+    return {
+        "kind": "seqm_cvx_lowest_root_change",
+        "n_proj": cvx_record["n_proj"],
+        "hessian_gap_eV": lowest[1] - lowest[0] if len(lowest) > 1 else None,
+    }
+
+
+def _lowest_root_change_note(change: dict[str, Any] | None) -> str:
+    if change is None:
+        return ""
+    gap = change["hessian_gap_eV"]
+    return (
+        "; the lowest orbital-Hessian mode of the CVX reference changed at this step (PySEQM "
+        "re-selected it"
+        + ("" if gap is None else f"; lambda_2 - lambda_1 = {gap:.3f} eV")
+        + "), so the CVX surfaces jump: project more vectors "
+        f"(provider_option cvx_n_proj {int(change['n_proj'] or 1) + 1}) to keep them continuous"
     )
 
 
