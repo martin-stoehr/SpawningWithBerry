@@ -28,7 +28,6 @@ initial_conditions:
 electronic:
   provider: custom
   states: 2
-  method: custom
   custom:                 # the provider's own settings
     factory: toy:make
     scf_eps: 1e-10
@@ -92,7 +91,7 @@ def test_a_sectioned_input(tmp_path):
     json.dumps(config.to_dict())  # stored with every history and checkpoint
 
 
-MINIMAL = "system:\n  geometry: h.xyz\nelectronic:\n  provider: custom\n  method: custom\n"
+MINIMAL = "system:\n  geometry: h.xyz\nelectronic:\n  provider: custom\n"
 
 
 @pytest.mark.parametrize(
@@ -212,3 +211,18 @@ def test_the_input_reference_documents_every_field():
         for field in dataclasses.fields(cls):
             label = "`<provider>`" if (name, field.name) == ("electronic", "settings") else None
             assert f"| {label or f'`{field.name}`'} |" in text, f"{name}.{field.name}"
+
+
+def test_the_provider_settings_select_the_method(tmp_path):
+    (tmp_path / "h.xyz").write_text("1\nh\nH 0 0 0\n")
+    path = tmp_path / "in.yaml"
+    path.write_text("system:\n  geometry: h.xyz\nelectronic:\n  provider: seqm\n  method: cvx\n")
+    with pytest.raises(ConfigError, match="cvx_info block"):
+        load_config(path)
+    keyword = tmp_path / "aims.in"
+    common = "geometry h.xyz\nnum_states 2\ninitial_state 1\ntime_step 1 au\nsimulation_time 2 au\n"
+    keyword.write_text(common + "provider seqm\nelectronic_method cvx\n")
+    assert "cvx_info" in load_config(keyword).electronic.settings
+    keyword.write_text(common + "provider pyscf\nelectronic_method casci\nactive_electrons 2\n")
+    with pytest.raises(ConfigError, match="sa_casscf"):
+        load_config(keyword)

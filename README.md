@@ -216,23 +216,27 @@ Then select that factory in `aims.yaml`:
 ```yaml
 system:
   geometry: molecule.xyz
+
 initial_conditions:
   state: 1
+
 electronic:
   provider: custom
   states: 2
-  method: custom
   custom:
     factory: engine_adapter:make_provider
+
 dynamics:
   time_step: 10 au
   simulation_time: 5000 au
   coupling_mode: nac
+
 spawning:
   threshold: 0.01
   population: 0.001
   cooldown: 50
   max_trajectories: 32
+
 output:
   run_directory: run
 ```

@@ -1307,16 +1307,9 @@ def from_config(config) -> SeqmProvider:
     """The provider of the electronic section: PySEQM's parameters (``electronic.seqm``), the
     interface settings and the molecule's charge."""
     electronic = config.electronic
-    provider = SeqmProvider(
+    return SeqmProvider(
         states=electronic.states,
         parameters=electronic.settings,
         interface=electronic.interface,
         charge=config.system.charge,
     )
-    if electronic.method is not None and electronic.method.lower() != provider.excited_method:
-        raise ElectronicStructureError(
-            f"electronic.method {electronic.method!r} disagrees with the PySEQM parameters, "
-            f"which select {provider.excited_method!r}",
-            retryable=False,
-        )
-    return provider

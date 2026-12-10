@@ -1,19 +1,22 @@
 # Exact three-Cartesian embedding of PySpawn examples/test_cone/start.py.
+
 system:
   geometry: geometry.xyz
   units: bohr
   masses: [1822.0, 1822.0, 1.0e+30]
+
 initial_conditions:
   method: file
   state: 1
   seed: 0
   momenta: momenta.txt
+
 electronic:
   provider: custom
   states: 2
-  method: analytic_model
   custom:
     factory: aims_berry.models.pyspawn_cone:pyspawn_test_cone_factory
+
 dynamics:
   time_step: 0.1 au
   simulation_time: 200.0 au
@@ -21,6 +24,7 @@ dynamics:
   coupling_mode: npi
   quantum_integrator: cayley
   gaussian_widths: [6.0, 6.0, 6.0]
+
 spawning:
   metric: tdc
   momentum: isotropic
@@ -30,10 +34,12 @@ spawning:
   max_trajectories: 100
   pair_overlap_threshold: 0.0
   regularization_threshold: 1.0e-8
+
 energy:
   norm_tolerance: 1.0e-8
   cumulative_norm_tolerance: 1.0e-8
   quantum_policy: record
   classical_policy: record
+
 output:
   run_directory: run-spawnwithberry

@@ -61,7 +61,6 @@ def _runner(tmp_path, substepping, calls):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=4.0,

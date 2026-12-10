@@ -153,7 +153,7 @@ def _convert(args: argparse.Namespace) -> int:
     if not to_stdout and output.exists() and not args.force:
         raise SystemExit(f"aims-berry convert: {output} exists (--force overwrites it)")
     directory = Path.cwd() if to_stdout else output.resolve().parent
-    text = f"# aims-berry input, converted from {args.input.name}\n" + dump_yaml(
+    text = f"# aims-berry input, converted from {args.input.name}\n\n" + dump_yaml(
         config, defaults=args.defaults, relative_to=directory
     )
     if to_stdout:

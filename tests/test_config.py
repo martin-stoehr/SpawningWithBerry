@@ -186,7 +186,6 @@ def test_new_defaults_and_legacy_checkpoint_configs(tmp_path):
         ),
         electronic=ElectronicConfig(
             provider="custom",
-            method="custom",
         ),
     )
     assert (config.dynamics.tbf_phase, config.dynamics.nuclear_substepping) == ("lagrangian", "tbf")

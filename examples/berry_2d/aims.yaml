@@ -1,18 +1,21 @@
 # Two-state analytic model with a Berry phase (berry_2d), one particle in 2D.
+
 system:
   geometry: particle.xyz
   units: bohr
+
 electronic:
   provider: berry_2d
   states: 2
-  method: analytic
   berry_2d:
     energy: 0.02
     sharpness: 3.0
     phase_gradient: 5.0
+
 dynamics:
   time_step: 0.02
   simulation_time: 0.2
   coupling_mode: nac
+
 output:
   run_directory: run

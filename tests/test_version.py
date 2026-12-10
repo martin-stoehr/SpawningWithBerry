@@ -47,7 +47,6 @@ def test_history_records_source_provenance(tmp_path) -> None:
         ),
         electronic=ElectronicConfig(
             provider="callable",
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             simulation_time=1.0,

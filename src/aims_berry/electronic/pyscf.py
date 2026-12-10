@@ -659,11 +659,8 @@ class PySCFProvider(BaseProvider):
 
 def from_config(config) -> PySCFProvider:
     settings = dict(config.electronic.settings)
-    method = str(config.electronic.method or "sa_casscf")
     weights = tuple(float(w) for w in settings.pop("state_weights", ()) or ())
-    if method == "sa_casscf" and (
-        settings.get("active_electrons") is None or settings.get("active_orbitals") is None
-    ):
+    if settings.get("active_electrons") is None or settings.get("active_orbitals") is None:
         raise ElectronicStructureError(
             "pyscf sa_casscf needs electronic.pyscf.active_electrons and active_orbitals",
             retryable=False,

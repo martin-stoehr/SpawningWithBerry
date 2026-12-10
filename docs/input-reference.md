@@ -17,22 +17,27 @@ An input is a YAML file (`*.yaml`, `*.yml`) with one section per component of a 
 ```yaml
 system:
   geometry: ethylene.xyz        # Angstrom unless units: bohr
+
 initial_conditions:
   method: wigner
   state: 1
   seed: 87062
   hessian: provider
+
 electronic:
   provider: seqm
   states: 3
   seqm:                         # the provider's own settings (PySEQM's seqm_parameters)
     method: OM3
     cvx_info: {n_proj: 2}
+
 continuity:
   energy_gradient_tolerance: 1.0e-4
+
 dynamics:
   time_step: 20 au
   simulation_time: 250 fs
+
 output:
   run_directory: run
 ```
@@ -113,14 +118,15 @@ strain are recorded as an `initial_condition` event (`events.jsonl`).
 | --- | --- | --- |
 | `provider` | required | `seqm`, `pyscf`, `berry_2d`, `custom`, ... |
 | `states` | `1` | number of electronic states, the ground state included |
-| `method` | provider default | e.g. `casci`/`cvx` (seqm), `sa_casscf` (pyscf); checked against the settings |
 | `<provider>` | `{}` | the provider's own settings, under its name: `seqm:`, `pyscf:`, `custom:` |
 | `interface` | `{}` | aims-berry's per-basis-function settings of the provider (seqm: tracking, warm starts) |
 | `device` | `dynamics.device` | where the provider runs (`cpu`, `cuda`, `cuda:N`) |
 | `workers` | `1` | processes evaluating a step's requests in parallel (providers without batching) |
 
 The section is what running the provider standalone would take: `aims-berry single-point` builds
-the provider from it alone, and for `seqm` gives exactly the energies and gradients of the same
+the provider from it alone, and the provider's settings select its method as they would standalone
+(seqm: the `casci_info` or `cvx_info` block of PySEQM's parameters; pyscf: SA-CASSCF). For `seqm`
+it gives exactly the energies and gradients of the same
 PySEQM calculation run directly. The settings are the provider's native ones (for `seqm`,
 PySEQM's `seqm_parameters`; for `pyscf`, `basis`, `scf_method`, `active_electrons`,
 `active_orbitals`, `state_weights` and the options in `docs/providers.md`; for `custom`, `factory:
@@ -378,7 +384,8 @@ suffix.
 | `initial_condition`, `initial_state`, `random_seed`, `momenta` | `initial_conditions.method`, `.state`, `.seed`, `.momenta` |
 | `hessian`, `hessian_units`, `temperature` | `initial_conditions.hessian`, `.hessian_units`, `.temperature` |
 | `wigner_min_wavenumber`, `max_initial_bond_strain` | `initial_conditions.min_wavenumber`, `.max_bond_strain` |
-| `provider`, `num_states`, `electronic_method`, `electronic_device` | `electronic.provider`, `.states`, `.method`, `.device` |
+| `provider`, `num_states`, `electronic_device` | `electronic.provider`, `.states`, `.device` |
+| `electronic_method` | seqm: the `casci_info` or `cvx_info` block; pyscf: `sa_casscf` only; others: ignored |
 | `provider_option electronic_workers N` | `electronic.workers` |
 | `provider_option NAME VALUE` | `electronic.<provider>.NAME` (seqm: see below) |
 | `scf_method`, `basis`, `active_electrons`, `active_orbitals`, `state_weights` | `electronic.pyscf.*` |

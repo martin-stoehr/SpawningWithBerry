@@ -1,17 +1,20 @@
 # H2 with a home-made provider (calculator.py:make_provider).
+
 system:
   geometry: h2.xyz
   units: bohr
+
 electronic:
   provider: custom
   states: 2
-  method: custom
   custom:
     factory: calculator:make_provider
+
 dynamics:
   time_step: 0.05
   simulation_time: 0.2
   coupling_mode: nac
+
 output:
   run_directory: run
   observables:

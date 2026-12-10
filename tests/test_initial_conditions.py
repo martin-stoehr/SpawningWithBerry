@@ -77,7 +77,6 @@ def test_hessian_units_are_required(tmp_path):
             ),
             electronic=ElectronicConfig(
                 provider="custom",
-                method="custom",
             ),
         )
 
@@ -116,7 +115,7 @@ def _runner(tmp_path, hessian, **initial_conditions):
     np.savetxt(tmp_path / "h.txt", hessian)
     config = SimulationConfig(
         system=SystemConfig(geometry=xyz),
-        electronic=ElectronicConfig(provider="custom", method="custom"),
+        electronic=ElectronicConfig(provider="custom"),
         initial_conditions=InitialConditionsConfig(
             method="wigner",
             hessian=tmp_path / "h.txt",
@@ -172,7 +171,6 @@ def _provider_runner(tmp_path, geometry=WATER, capabilities=True):
         ),
         electronic=ElectronicConfig(
             provider="custom",
-            method="custom",
         ),
         output=OutputConfig(
             readable=False,

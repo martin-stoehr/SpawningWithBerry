@@ -66,7 +66,6 @@ def _base(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,

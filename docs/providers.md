@@ -43,7 +43,6 @@ by default) and the options below; `system.charge` and `system.spin` give the mo
 electronic:
   provider: pyscf
   states: 3
-  method: sa_casscf
   pyscf: {basis: 6-31g*, scf_method: rhf, active_electrons: 2, active_orbitals: 2, density_fit: true}
 ```
 
@@ -238,6 +237,7 @@ calculations (optimization, Hessian) on the dynamics' surface.
 system:
   geometry: psb3.xyz
   charge: 1
+
 electronic:
   provider: seqm
   states: 3

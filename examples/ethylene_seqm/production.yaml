@@ -1,7 +1,9 @@
 # Production-length (250 fs) ethylene OM3 FOMO-CASCI(2,2) AIMS, one ensemble member.
 # Same protocol as ../ethylene_pyscf/production.yaml with the batched PySEQM provider.
+
 system:
   geometry: ethylene_om3_casci.xyz   # Angstrom
+
 initial_conditions:
   method: wigner
   state: 1
@@ -9,10 +11,10 @@ initial_conditions:
   # S0 Hessian at the S0 minimum `geometry`, from the provider (PySEQM autodiff second
   # derivatives of the electronic structure below); written to <run_directory>/initial_hessian.txt
   hessian: provider
+
 electronic:
   provider: seqm
   states: 3
-  method: casci
   interface:
     # Start every SCF from the atomic guess: a density carried over from the previous
     # step can trap the SCF on a metastable branch that later disappears (a jump).
@@ -31,9 +33,11 @@ electronic:
     scf_converger: [0, 0.2]
     casci_info:
       active_mo_indices: homo:lumo
+
 continuity:
   ci_root_overlap_min: 0.7
   energy_gradient_tolerance: 1.0e-4   # Eh; a failure refines the TBF's nuclear step
+
 dynamics:
   time_step: 20 au
   simulation_time: 10335 au
@@ -42,6 +46,7 @@ dynamics:
   minimum_nuclear_time_step: 0.625 au
   coupling_mode: nac
   nac_gap_threshold: 0.0220495934
+
 spawning:
   threshold: 0.007853981633974483
   overlap_max: 0.6
@@ -50,10 +55,12 @@ spawning:
   pair_overlap_threshold: 0.001
   overlap_threshold: 1.0e-4
   regularization_threshold: 1.0e-4
+
 energy:
   classical_policy: record
   classical_tolerance: 0.005
   classical_numerical_margin: 1.0e-8
+
 output:
   run_directory: run-production
   observables:

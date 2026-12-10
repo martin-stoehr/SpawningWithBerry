@@ -1,16 +1,18 @@
 # Production-length analogue of the original PySpawn ethylene example.
+
 system:
   geometry: ethylene.xyz   # Angstrom
+
 initial_conditions:
   method: wigner
   state: 1
   seed: 87062
   hessian: ethylene_mp2_631gstar_hessian.txt
   hessian_units: hartree/bohr^2
+
 electronic:
   provider: pyscf
   states: 3
-  method: sa_casscf
   pyscf:
     scf_method: rhf
     basis: 6-31g*
@@ -27,6 +29,7 @@ electronic:
     orbital_selection: overlap
     active_space_overlap_min: 0.7
   workers: 1
+
 continuity:
   ci_root_overlap_min: 0.7
   # Local trapezoidal force/energy consistency controls adaptive Verlet refinement.
@@ -35,6 +38,7 @@ continuity:
   # Complete the paper-style ensemble even when a converged SA-CASSCF solution
   # changes electronic character. Every threshold crossing remains in metadata.
   policy: record
+
 dynamics:
   time_step: 20 au
   simulation_time: 10335 au
@@ -44,6 +48,7 @@ dynamics:
   coupling_mode: nac
   quantum_integrator: cayley
   nac_gap_threshold: 0.0220495934
+
 spawning:
   strategy: nac
   # Spawn on the physical electronic mixing rate |d_IJ . v|.  The value below
@@ -59,6 +64,7 @@ spawning:
   pair_overlap_threshold: 0.001
   overlap_threshold: 1.0e-4
   regularization_threshold: 1.0e-4
+
 energy:
   tolerance: 0.005
   quantum_policy: record
@@ -67,6 +73,7 @@ energy:
   classical_numerical_margin: 1.0e-8
   norm_tolerance: 1.0e-6
   cumulative_norm_tolerance: 1.0e-8
+
 output:
   every: 1
   run_directory: run-production

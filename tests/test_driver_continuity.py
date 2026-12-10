@@ -28,7 +28,7 @@ def _config(tmp_path, time_step=4.0, **continuity):
     return SimulationConfig(
         system=SystemConfig(geometry=xyz, units="bohr"),
         initial_conditions=InitialConditionsConfig(state=0),
-        electronic=ElectronicConfig(provider="custom", states=1, method="custom"),
+        electronic=ElectronicConfig(provider="custom", states=1),
         continuity=ContinuityConfig(**continuity),
         dynamics=DynamicsConfig(
             time_step=time_step, simulation_time=2 * time_step, minimum_nuclear_time_step=1.0

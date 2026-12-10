@@ -70,7 +70,6 @@ def test_certified_npi_transport_is_not_polar_aligned_away(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="analytic_model",
         ),
         dynamics=DynamicsConfig(
             time_step=0.1,
@@ -108,7 +107,6 @@ def test_checkpoint_restart_can_extend_simulation_endpoint(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.1,
@@ -153,7 +151,6 @@ def test_optional_xyz_history_export_uses_angstrom_and_committed_frames(tmp_path
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.1,
@@ -191,7 +188,6 @@ def test_classical_energy_tolerance_can_be_stricter_than_quantum_gate(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -237,7 +233,6 @@ def test_classical_energy_record_policy_logs_and_continues(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -289,7 +284,6 @@ def test_classical_energy_violation_retries_velocity_verlet_transactionally(tmp_
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             nuclear_substepping="global",  # exercises whole-step refinement
@@ -356,7 +350,6 @@ def test_classical_energy_adaptation_stops_with_diagnostic_at_floor(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             nuclear_substepping="global",  # exercises whole-step refinement
@@ -396,7 +389,6 @@ def test_quantum_energy_policy_records_or_rejects_without_changing_amplitudes(tm
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -448,7 +440,6 @@ def test_short_run_writes_history_and_exact_checkpoint(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.05,
@@ -533,7 +524,6 @@ def test_interrupted_restart_matches_uninterrupted_run(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.05,
@@ -584,7 +574,6 @@ def test_mid_outer_step_failure_rolls_back_before_restart(tmp_path, monkeypatch)
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.05,
@@ -669,7 +658,6 @@ def test_spawn_rolls_back_and_replays_coupled_amplitudes_across_restart(tmp_path
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -741,7 +729,6 @@ def test_injected_replay_failure_restarts_from_transaction_entry(tmp_path, monke
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -823,7 +810,6 @@ def test_endpoint_electronic_results_are_reused(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.05,
@@ -873,7 +859,6 @@ def test_centroid_evaluations_reuse_pair_wavefunction_state(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.1,
@@ -919,7 +904,6 @@ def test_centroid_requests_only_the_required_properties(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -964,7 +948,6 @@ def test_run_dataset_exposes_sparse_work_telemetry(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.05,
@@ -1005,7 +988,6 @@ def test_canonical_nuclear_step_selection_and_refinement(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=20.0,
@@ -1113,7 +1095,6 @@ def test_endpoint_energy_gradient_rejection_refines_complete_nuclear_interval(tm
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             nuclear_substepping="global",  # exercises whole-step refinement
@@ -1186,7 +1167,6 @@ def test_spawn_child_backprop_refines_rejected_interval_transactionally(tmp_path
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=2.0,
@@ -1238,7 +1218,6 @@ def test_endpoint_centroid_continuity_rejection_refines_complete_interval(tmp_pa
         electronic=ElectronicConfig(
             provider="custom",
             states=1,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=2.0,
@@ -1309,7 +1288,6 @@ def test_centroid_nac_parallel_transport_removes_provider_phase_flips(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -1361,7 +1339,6 @@ def test_centroid_nac_phase_tracking_skips_gap_screened_pair(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -1402,7 +1379,6 @@ def test_gap_screening_closes_active_spawn_window(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -1466,7 +1442,6 @@ def test_deferred_replay_candidate_blocks_duplicate_window(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,
@@ -1530,7 +1505,6 @@ def test_replay_history_is_hidden_until_transaction_commit(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.05,
@@ -1591,7 +1565,6 @@ def test_entry_overlap_rejects_back_spawn_without_mutating_parent(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=0.05,
@@ -1657,7 +1630,6 @@ def test_new_basis_functions_are_seeded_from_their_relatives(tmp_path):
         electronic=ElectronicConfig(
             provider="custom",
             states=2,
-            method="custom",
         ),
         dynamics=DynamicsConfig(
             time_step=1.0,

@@ -120,13 +120,13 @@ class InitialConditionsConfig:
 class ElectronicConfig:
     """The electronic-structure provider, configured as it would run on its own.
 
-    ``settings`` are the provider's own (in the input under the provider's name, e.g. ``seqm:``);
+    ``settings`` are the provider's own (in the input under the provider's name, e.g. ``seqm:``),
+    and they select its method (seqm: the ``casci_info`` or ``cvx_info`` block);
     ``interface`` are aims-berry's per-basis-function settings around it; ``workers`` evaluates
     independent requests in parallel processes (PySCF)."""
 
     provider: str = ""
     states: int = 1
-    method: str | None = None
     device: str | None = None  # None: dynamics.device
     settings: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     interface: Mapping[str, Any] = dataclasses.field(default_factory=dict)
@@ -392,6 +392,11 @@ def config_from_dict(data: Mapping[str, Any], base: Path | None = None) -> Simul
 def _electronic_values(values: dict[str, Any]) -> dict[str, Any]:
     """``electronic: {provider: seqm, seqm: {...}}``: the provider's own settings under its name."""
     provider = values.get("provider")
+    if "method" in values:
+        raise ConfigError(
+            "electronic.method: the provider's settings select the method, as for a standalone "
+            "run (seqm: a casci_info or cvx_info block in electronic.seqm; pyscf: SA-CASSCF)"
+        )
     if provider and provider in values:
         if "settings" in values:
             raise ConfigError(f"electronic: give the provider settings once (as {provider!r})")
@@ -648,7 +653,11 @@ def dump_yaml(
             values[section.provider] = values.pop("settings", {})
         if values or defaults:
             data[name] = values
-    return yaml.dump(data, Dumper=_yaml_dumper(), sort_keys=False, width=100)
+    dumper = _yaml_dumper()
+    return "\n".join(  # a blank line between sections
+        yaml.dump({name: values}, Dumper=dumper, sort_keys=False, width=100)
+        for name, values in data.items()
+    )
 
 
 def _yaml_dumper():
@@ -673,7 +682,7 @@ def _yaml_dumper():
 # Written even at their default: what a reader needs to know which calculation an input is.
 _ALWAYS_WRITTEN = {
     "system": ("geometry",),
-    "electronic": ("provider", "states", "method", "settings"),
+    "electronic": ("provider", "states", "settings"),
 }
 
 
@@ -735,7 +744,6 @@ _LEGACY_FIELDS: dict[str, tuple[str, str]] = {
     "wigner_min_wavenumber": ("initial_conditions", "min_wavenumber"),
     "provider": ("electronic", "provider"),
     "num_states": ("electronic", "states"),
-    "electronic_method": ("electronic", "method"),
     "electronic_device": ("electronic", "device"),
     "time_step": ("dynamics", "time_step"),
     "simulation_time": ("dynamics", "simulation_time"),
@@ -809,6 +817,7 @@ def legacy_to_sections(flat: Mapping[str, Any]) -> dict[str, Any]:
     are PySCF's settings.
     """
     values = {**_LEGACY_DEFAULTS, **dict(flat)}
+    method = values.pop("electronic_method", None)
     if values.get("hessian") in (None, HESSIAN_FROM_PROVIDER) and "hessian_units" not in flat:
         values["hessian_units"] = None  # the legacy default, not units given with the input
     provider = str(values.get("provider", ""))
@@ -829,13 +838,13 @@ def legacy_to_sections(flat: Mapping[str, Any]) -> dict[str, Any]:
     if provider == "pyscf":
         settings.setdefault("scf_method", "rhf")
         settings.setdefault("basis", "sto-3g")
-    method = nested["electronic"].get("method", "sa_casscf")
-    if provider == "seqm":  # its excited-state method, as the provider chose it
-        method = str(options.pop("excited_method", method)).lower()
+    # electronic_method: for seqm the excited-state block of PySEQM's parameters; PySCF provides
+    # SA-CASSCF only; the other providers have a single method and ignored it.
+    if provider == "seqm":
+        method = str(options.pop("excited_method", method or "casci")).lower()
         method = method if method in {"casci", "cvx"} else "casci"
-    elif provider != "pyscf" and "method" not in nested["electronic"]:
-        method = None
-    nested["electronic"]["method"] = method
+    elif provider == "pyscf" and method is not None and str(method).lower() != "sa_casscf":
+        raise ConfigError(f"electronic_method {method!r}: the pyscf provider provides sa_casscf")
     for key, value in options.items():
         if key in _LEGACY_CONTINUITY:
             nested["continuity"][_LEGACY_CONTINUITY[key]] = value
