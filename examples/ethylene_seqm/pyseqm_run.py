@@ -35,7 +35,7 @@ SEQM_PARAMETERS = {
     # Damped linear mixing; the accelerated converger [4, {}] can land on a higher
     # SCF solution of twisted ethylene.
     "scf_converger": [0, 0.2],
-    "cvx_info": {"gradients": "analytic"},  # or casci_info (active_mo_indices, ...)
+    "cvx_info": {"enable": True, "gradients": "analytic"},  # or casci_info (active_mo_indices, ...)
 }
 INTERFACE = {
     # Atomic SCF guess at every step: a carried-over density can trap the SCF on a

@@ -88,9 +88,10 @@ of one step are a single batched PySEQM calculation.
 
 The settings (`electronic.seqm`) are PySEQM's `seqm_parameters`, as for a standalone PySEQM
 run; `aims-berry single-point` gives exactly the energies and gradients of that run. The
-excited-state block selects the method: `casci_info` (default) or `cvx_info` (PySEQM validates
-their options, e.g. `cvx_info: {n_proj: 2}`). The provider adds what depends on the molecule
-(`elements`) and on the setup (`n_states` from `electronic.states`, which counts the ground
+excited-state block selects the method: `casci_info` (default) or `cvx_info`, whose options
+PySEQM validates (e.g. `cvx_info: {enable: true, n_proj: 2}`). As in PySEQM, a block is used
+unless it has `enable: false`; the examples state `enable: true`. The provider adds what depends
+on the molecule (`elements`) and on the setup (`n_states` from `electronic.states`, which counts the ground
 state), and these defaults:
 
 | Parameter | Default | Meaning |
@@ -124,7 +125,7 @@ electronic:
   interface: {warm_start_density: false}
   seqm:
     method: OM3
-    cvx_info: {n_proj: 2}
+    cvx_info: {enable: true, n_proj: 2}
 ```
 
 The continuity checks (`continuity` section) are the driver's; the provider reports the root
@@ -166,7 +167,7 @@ CVX projects the lowest orbital-Hessian roots (one, or two while their gap is be
 eigenvalues, whether the lowest are projected, and whether PySEQM had to re-select them. A
 basis function's surfaces jump where these change between its steps; the provider reports
 both kinds with an event, and a failed energy/gradient check on such a step names the cause and
-the remedy (`cvx_info: {n_proj: 2}`):
+the remedy (`cvx_info: {enable: true, n_proj: 2}`):
 
 * `seqm_cvx_projection_change`: the number of projected vectors changed (1 -> 2 or back);
 * `seqm_cvx_lowest_root_change`: the roots followed from the previous step were not the lowest at
@@ -248,5 +249,5 @@ electronic:
     active_space_rotation: avas
   seqm:
     method: OM3
-    casci_info: {active_mo_indices: homo-2:lumo+2}   # size of the space: [6,6]
+    casci_info: {enable: true, active_mo_indices: homo-2:lumo+2}   # size of the space: [6,6]
 ```

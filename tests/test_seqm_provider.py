@@ -315,11 +315,17 @@ def test_pyseqm_parameters_reach_pyseqm_unchanged():
     assert (info["n_proj"], info["auto_n_proj"], info["n_states"]) == (2, False, 3)
     assert parameters["scf_converger"] == [4, {}] and parameters["elements"] == [0, 1, 6]
     translated, interface = legacy_settings({"cvx_n_proj": 2, "warm_start": True}, "cvx")
-    assert translated == {"cvx_info": {"n_proj": 2}} and interface == {"warm_start": True}
+    assert translated == {"cvx_info": {"enable": True, "n_proj": 2}}
+    assert interface == {"warm_start": True}
     with pytest.raises(ElectronicStructureError, match="n_states 2 differs"):
         SeqmProvider(states=3, parameters={"cvx_info": {"n_states": 2}})
-    with pytest.raises(ElectronicStructureError, match="one excited-state block"):
+    with pytest.raises(ElectronicStructureError, match="one enabled excited-state block"):
         SeqmProvider(states=3, parameters={"cvx_info": {}, "casci_info": {}})
+    # As in PySEQM, a disabled block does not select its method.
+    disabled = {"cvx_info": {"enable": False}, "casci_info": {"enable": True}}
+    assert SeqmProvider(states=3, parameters=disabled).excited_method == "casci"
+    with pytest.raises(ElectronicStructureError, match="no enabled excited-state block"):
+        SeqmProvider(states=3, parameters={"cvx_info": {"enable": False}})
     with pytest.raises(ElectronicStructureError, match="unknown settings"):
         SeqmProvider(states=3, interface={"warm_starts": True})
     result = provider.evaluate(_request(_distorted(seed=11, scale=0.05)))

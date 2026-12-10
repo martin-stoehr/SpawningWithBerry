@@ -1217,13 +1217,25 @@ def _native_parameters(parameters: Mapping[str, Any] | None, states: int) -> tup
         raise ElectronicStructureError(
             f"seqm parameters: {given} are set by the provider per molecule", retryable=False
         )
-    blocks = [key for key in ("casci_info", "cvx_info", "excited_states") if key in native]
+    # As in PySEQM, a block selects its method unless it is None, False or has enable: false.
+    present = [key for key in ("casci_info", "cvx_info", "excited_states") if key in native]
+    blocks = [
+        key
+        for key in present
+        if native[key] not in (None, False)
+        and not (isinstance(native[key], Mapping) and not native[key].get("enable", True))
+    ]
     if len(blocks) > 1:
         raise ElectronicStructureError(
-            f"seqm parameters: one excited-state block, got {blocks}", retryable=False
+            f"seqm parameters: one enabled excited-state block, got {blocks}", retryable=False
+        )
+    if not blocks and present:
+        raise ElectronicStructureError(
+            f"seqm parameters: no enabled excited-state block ({present} are disabled)",
+            retryable=False,
         )
     if not blocks:
-        native["casci_info"] = {}
+        native["casci_info"] = {"enable": True}
         blocks = ["casci_info"]
     if blocks == ["excited_states"]:
         block = dict(native.pop("excited_states"))
@@ -1299,7 +1311,7 @@ def legacy_settings(options: Mapping[str, Any], excited_method: str) -> tuple[di
             interface[key] = value
         else:
             raise ElectronicStructureError(f"unknown seqm provider option {key!r}", retryable=False)
-    parameters[f"{excited_method}_info"] = block
+    parameters[f"{excited_method}_info"] = {"enable": True, **block}
     return parameters, interface
 
 

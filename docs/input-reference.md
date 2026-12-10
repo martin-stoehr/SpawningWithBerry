@@ -29,7 +29,7 @@ electronic:
   states: 3
   seqm:                         # the provider's own settings (PySEQM's seqm_parameters)
     method: OM3
-    cvx_info: {n_proj: 2}
+    cvx_info: {enable: true, n_proj: 2}
 
 continuity:
   energy_gradient_tolerance: 1.0e-4
@@ -156,7 +156,7 @@ of each state with both gradients. A failed root or energy/gradient check refine
 step (see `dynamics.nuclear_substepping`); with `policy: record` every failure is an
 `electronic_continuity_warning` event instead. A failed energy/gradient check names what the
 provider saw change at that step: for CVX a change in the number of projected orbital-Hessian
-vectors or in the lowest mode, with the remedy (`cvx_info: {n_proj: 2}`). A spawned child or a
+vectors or in the lowest mode, with the remedy (`cvx_info: {enable: true, n_proj: 2}`). A spawned child or a
 new centroid pair starts from a relative's wavefunction, which is not its history: there is
 nothing to compare with at its first step.
 

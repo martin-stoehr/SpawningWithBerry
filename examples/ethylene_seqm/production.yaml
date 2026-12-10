@@ -32,6 +32,7 @@ electronic:
     # accelerated converger (4) can land on a higher SCF solution there.
     scf_converger: [0, 0.2]
     casci_info:
+      enable: true
       active_mo_indices: homo:lumo
 
 continuity:

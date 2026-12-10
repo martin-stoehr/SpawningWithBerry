@@ -27,7 +27,8 @@ electronic:
     scf_converger: [0, 0.2]
     # PySEQM's CVX options (n_proj, gap_threshold, cold_overlap_iterations, warm_root_check, ...);
     # n_proj: 2 keeps the surfaces continuous where the lowest orbital-Hessian modes cross.
-    cvx_info: {}
+    cvx_info:
+      enable: true
 
 continuity:
   ci_root_overlap_min: 0.7
