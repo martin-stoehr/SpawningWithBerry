@@ -20,16 +20,12 @@ from .base import (
     ElectronicStructureResult,
     ProviderCapabilities,
     WavefunctionState,
-    legacy_provider_options,
     stored_payload,
 )
 
 
 def _energy_ordered_root_phases(
     tracking_overlap: np.ndarray,
-    minimum_overlap: float,
-    *,
-    enforce: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Phase energy-ordered roots and diagnose any tempting diabatic reassignment.
 
@@ -41,14 +37,6 @@ def _energy_ordered_root_phases(
     assignment = col[np.argsort(row)]
     diagonal = np.diag(overlap)
     magnitudes = np.abs(diagonal)
-    if enforce and magnitudes.size and float(np.min(magnitudes)) < minimum_overlap:
-        raise ElectronicStructureError(
-            "PySCF CI-root continuity failure: "
-            f"diagonal_overlaps={magnitudes.tolist()}, "
-            f"assignment_suggestion={assignment.tolist()}, "
-            f"minimum={minimum_overlap}",
-            retryable=False,
-        )
     phases = np.exp(-1j * np.angle(np.where(magnitudes > 1.0e-14, diagonal, 1.0)))
     return phases, assignment, magnitudes
 
@@ -76,12 +64,6 @@ class PySCFProvider(BaseProvider):
         self.active_orbitals = active_orbitals
         self.state_weights = state_weights
         self.options = options or {}
-        continuity_policy = str(self.options.get("continuity_policy", "error")).lower()
-        if continuity_policy not in {"error", "record"}:
-            raise ElectronicStructureError(
-                "PySCF continuity_policy must be 'error' or 'record'",
-                retryable=False,
-            )
         self._states: dict[str, dict[str, Any]] = {}
         self._checkpoint_references: frozenset[str] | None = None
 
@@ -390,8 +372,7 @@ class PySCFProvider(BaseProvider):
         active_space_singular_values = None
         active_orbital_rotation = None
         aligned_active_overlap = None
-        continuity_warnings: list[dict[str, Any]] = []
-        continuity_policy = str(self.options.get("continuity_policy", "error")).lower()
+        continuity_violations: list[dict[str, Any]] = []
         transported_mo_coeff = np.asarray(casscf.mo_coeff).copy()
         transported_ci = [np.asarray(value).copy() for value in raw_ci]
         if previous is not None and previous.get("mo_coeff") is not None:
@@ -442,25 +423,8 @@ class PySCFProvider(BaseProvider):
                         dtype=np.complex128,
                     )
                     phases, assignment_suggestion, ci_root_diagonal_overlaps = (
-                        _energy_ordered_root_phases(
-                            tracking_overlap,
-                            float(self.options.get("ci_root_overlap_min", 0.0)),
-                            enforce=continuity_policy == "error",
-                        )
+                        _energy_ordered_root_phases(tracking_overlap)
                     )
-                    root_minimum = float(self.options.get("ci_root_overlap_min", 0.0))
-                    if (
-                        ci_root_diagonal_overlaps.size
-                        and float(np.min(ci_root_diagonal_overlaps)) < root_minimum
-                    ):
-                        continuity_warnings.append(
-                            {
-                                "kind": "ci_root_overlap",
-                                "diagonal_overlaps": ci_root_diagonal_overlaps.tolist(),
-                                "assignment_suggestion": assignment_suggestion.tolist(),
-                                "minimum": root_minimum,
-                            }
-                        )
                 # Put the persisted wavefunction into the closest active-orbital
                 # gauge to the preceding call.  The CI transformation is the
                 # contragredient determinant representation of the same orbital
@@ -489,19 +453,16 @@ class PySCFProvider(BaseProvider):
                     active_space_singular_values.size
                     and active_space_singular_values.min() < minimum_overlap
                 ):
-                    warning = {
-                        "kind": "active_space_overlap",
-                        "singular_values": active_space_singular_values.tolist(),
-                        "minimum": minimum_overlap,
-                    }
-                    if continuity_policy == "error":
-                        raise ElectronicStructureError(
-                            "PySCF active-space continuity failure: "
+                    continuity_violations.append(
+                        {
+                            "kind": "active_space_overlap",
+                            "singular_values": active_space_singular_values.tolist(),
+                            "minimum": minimum_overlap,
+                            "message": "PySCF active-space continuity failure: "
                             f"singular_values={active_space_singular_values.tolist()}, "
                             f"minimum={minimum_overlap}",
-                            retryable=False,
-                        )
-                    continuity_warnings.append(warning)
+                        }
+                    )
 
         ordered_energies = raw_energies[permutation]
         gradients = None
@@ -556,47 +517,6 @@ class PySCFProvider(BaseProvider):
                     evaluated_nac_pairs.append([int(bra), int(ket)])
                     nac_timings[f"{bra}:{ket}"] = time.perf_counter() - phase_started
         timings["nac_seconds"] = nac_timings
-        energy_gradient_residuals = None
-        if (
-            gradients is not None
-            and previous is not None
-            and previous.get("energies") is not None
-            and previous.get("gradients") is not None
-            and previous.get("geometry") is not None
-        ):
-            displacement = request.geometry - np.asarray(previous["geometry"])
-            actual_change = ordered_energies - np.asarray(previous["energies"])
-            previous_mask = np.asarray(
-                previous.get("gradient_mask", np.ones(len(request.states))), dtype=bool
-            )
-            available = previous_mask & np.asarray(gradient_mask, dtype=bool)
-            energy_gradient_residuals = np.full(len(request.states), np.nan)
-            if np.any(available):
-                predicted_change = 0.5 * np.sum(
-                    (np.asarray(previous["gradients"])[available] + gradients[available])
-                    * displacement[None, :, :],
-                    axis=(1, 2),
-                )
-                energy_gradient_residuals[available] = actual_change[available] - predicted_change
-            tolerance = float(self.options.get("energy_gradient_consistency_tolerance", np.inf))
-            if (
-                np.any(available)
-                and np.max(np.abs(energy_gradient_residuals[available])) > tolerance
-            ):
-                warning = {
-                    "kind": "energy_gradient_residual",
-                    "residuals": energy_gradient_residuals.tolist(),
-                    "tolerance": tolerance,
-                }
-                if continuity_policy == "error":
-                    raise ElectronicStructureError(
-                        "PySCF energy/gradient continuity failure: "
-                        f"residuals={energy_gradient_residuals.tolist()}, "
-                        f"tolerance={tolerance}",
-                        retryable=False,
-                    )
-                continuity_warnings.append(warning)
-
         identifier = uuid.uuid4().hex
         ordered_ci = [
             np.real_if_close(np.asarray(transported_ci[index]) * phases[position])
@@ -651,9 +571,7 @@ class PySCFProvider(BaseProvider):
                 "active_space_singular_values": active_space_singular_values,
                 "active_orbital_rotation": active_orbital_rotation,
                 "aligned_active_overlap": aligned_active_overlap,
-                "energy_gradient_residuals": energy_gradient_residuals,
-                "continuity_policy": continuity_policy,
-                "continuity_warnings": continuity_warnings,
+                "continuity_violations": continuity_violations,
                 "casscf_candidate_energies": candidate_energies,
                 "casscf_candidate_active_overlaps": candidate_active_overlaps,
                 "casscf_candidate_active_overlap_matrices": candidate_active_overlap_matrices,
@@ -754,8 +672,8 @@ def from_config(config) -> PySCFProvider:
         raise ElectronicStructureError(
             "pyscf state_weights must have one entry per state and sum to one", retryable=False
         )
-    options = legacy_provider_options(config)
-    for key in ("basis", "scf_method", "active_electrons", "active_orbitals", "state_weights"):
+    options = dict(settings)
+    for key in ("basis", "scf_method", "active_electrons", "active_orbitals"):
         options.pop(key, None)
     return PySCFProvider(
         basis=str(settings.get("basis", "sto-3g")),

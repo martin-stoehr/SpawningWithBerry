@@ -56,13 +56,12 @@ class ElectronicStructureRequest:
     """One electronic-structure evaluation.
 
     ``previous`` is the wavefunction of the *same* basis function (TBF or centroid
-    pair) at its last evaluation; providers use it for guesses, root/phase continuity,
-    and continuity gates.  ``seed`` is set only when there is no ``previous``: it is the
-    wavefunction of a *related* basis function at a nearby geometry (the parent TBF for
+    pair) at its last evaluation; providers use it for guesses and root/phase continuity
+    (the driver runs the continuity checks against it).  ``seed`` is set only when there is
+    no ``previous``: it is the wavefunction of a *related* basis function at a nearby geometry (the parent TBF for
     a newly spawned child, one of the two TBFs for a new centroid).  A provider may use
     it to choose orbitals, an active space, or state labels consistent with that
-    relative, but must not treat it as this basis function's history (no continuity
-    gates against it).  Providers that ignore ``seed`` behave exactly as before.
+    relative, but must not treat it as this basis function's history.  Providers that ignore ``seed`` behave exactly as before.
     """
 
     atoms: tuple[str, ...]
@@ -265,18 +264,6 @@ def _rebuild_error(cls, message, state):
     RuntimeError.__init__(error, message)
     error.__dict__.update(state)
     return error
-
-
-def legacy_provider_options(config) -> dict[str, Any]:
-    """The provider's settings with the driver's continuity settings under the names the providers
-    read them by (until the continuity checks run in the driver)."""
-    continuity = config.continuity
-    return {
-        **dict(config.electronic.settings),
-        "ci_root_overlap_min": continuity.ci_root_overlap_min,
-        "energy_gradient_consistency_tolerance": continuity.energy_gradient_tolerance,
-        "continuity_policy": continuity.policy,
-    }
 
 
 def stored_payload(

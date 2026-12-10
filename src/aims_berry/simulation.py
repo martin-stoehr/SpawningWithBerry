@@ -7,6 +7,7 @@ import dataclasses
 import importlib
 import importlib.util
 import json
+import math
 import multiprocessing as mp
 import os
 import resource
@@ -411,6 +412,10 @@ class SimulationRunner:
         self.centroid_cache: dict[bytes, ElectronicStructureResult] = {}
         self.centroid_previous: dict[str, WavefunctionState] = {}
         self.centroid_nac_previous: dict[str, torch.Tensor] = {}
+        # Geometry, energies, gradients and gradient mask of each evaluated wavefunction, by
+        # identifier: the reference of the energy/gradient continuity check of the next step that
+        # names it as ``previous``.
+        self.continuity_references: dict[str, tuple[torch.Tensor, ...]] = {}
         self.active_spawn_snapshot: SpawnReplaySnapshot | None = None
         self.active_replay: ReplayWindow | None = None
         self.active_step_snapshot: SpawnReplaySnapshot | None = None
@@ -764,10 +769,142 @@ class SimulationRunner:
                     raise output
                 if isinstance(output, BaseException):
                     raise output
+                output = output.validate(requests[index])
+                failure = self._continuity_failure(requests[index], output)
+                if failure is not None:
+                    if tolerate is not None and tolerate(failure):
+                        results[index] = failure
+                        continue
+                    raise failure
                 results[index] = self._postprocess_result(requests[index], output, share)
             pending = retry
             attempt += 1
         return results  # type: ignore[return-value]
+
+    def _continuity_failure(
+        self, request: ElectronicStructureRequest, result: ElectronicStructureResult
+    ) -> ElectronicStructureError | None:
+        """Check a result against its basis function's previous step (``config.continuity``).
+
+        Three checks, in this order: each root's overlap with the same root of the previous step
+        (the provider reports them as ``ci_root_diagonal_overlaps``), the provider's own checks
+        (``continuity_violations``: dicts with ``kind`` and ``message``), and the energy change
+        against the trapezoidal prediction from both steps' gradients.  Under policy ``error`` the
+        first failure is returned (non-retryable; root and energy/gradient failures refine the
+        nuclear step), under ``record`` all are added to the result's ``continuity_warnings``.  A
+        failed energy/gradient check names what the provider says could have caused a jump (the
+        ``continuity_hint`` of its events of this call).
+        """
+        if request.previous is None:
+            return None
+        settings = self.config.continuity
+        metadata = result.metadata
+        provider = metadata.get("provider", "electronic")
+        violations: list[tuple[dict[str, Any], str]] = []
+        diagonal = metadata.get("ci_root_diagonal_overlaps")
+        if diagonal is not None and len(diagonal):
+            diagonal = [float(value) for value in diagonal]
+            if min(diagonal) < settings.ci_root_overlap_min:
+                record = {"kind": "ci_root_overlap", "diagonal_overlaps": diagonal}
+                message = f"{provider} CI-root continuity failure: diagonal_overlaps={diagonal}"
+                suggestion = metadata.get("root_assignment_suggestion")
+                if suggestion is not None:
+                    record["assignment_suggestion"] = [int(value) for value in suggestion]
+                    message += f", assignment_suggestion={record['assignment_suggestion']}"
+                record["minimum"] = settings.ci_root_overlap_min
+                violations.append((record, f"{message}, minimum={settings.ci_root_overlap_min}"))
+        for violation in metadata.get("continuity_violations", ()):
+            record = dict(violation)
+            violations.append((record, str(record.pop("message"))))
+        residuals = self._energy_gradient_residuals(request, result)
+        if residuals is not None:
+            metadata["energy_gradient_residuals"] = residuals
+            worst = max((abs(value) for value in residuals if math.isfinite(value)), default=0.0)
+            tolerance = settings.energy_gradient_tolerance
+            if worst > tolerance:
+                hints = [
+                    str(event["continuity_hint"])
+                    for event in metadata.get("provider_events", ())
+                    if event.get("continuity_hint")
+                ]
+                violations.append(
+                    (
+                        {
+                            "kind": "energy_gradient_residual",
+                            "residuals": residuals,
+                            "tolerance": tolerance,
+                        },
+                        f"{provider} energy/gradient continuity failure: "
+                        f"residuals={residuals}, tolerance={tolerance}"
+                        + "".join(f"; {hint}" for hint in hints),
+                    )
+                )
+        if not violations:
+            return None
+        if settings.policy == "error":
+            return ElectronicStructureError(violations[0][1], retryable=False)
+        metadata["continuity_warnings"] = [
+            *metadata.get("continuity_warnings", ()),
+            *(record for record, _message in violations),
+        ]
+        return None
+
+    def _energy_gradient_residuals(
+        self, request: ElectronicStructureRequest, result: ElectronicStructureResult
+    ) -> list[float] | None:
+        """Per state, the energy change since the previous step minus the trapezoidal prediction
+        ``(g_prev + g) . dx / 2`` (Eh); NaN where either step lacks the gradient, None without a
+        reference."""
+        if result.gradients is None:
+            return None
+        reference = self._continuity_reference(request.previous.identifier)
+        if reference is None:
+            return None
+        geometry, energies, gradients, mask = (
+            value.to(result.energies.device) for value in reference
+        )
+        available = mask & result.gradient_mask
+        if not bool(torch.any(available)):
+            return None
+        displacement = request.geometry - geometry
+        predicted = 0.5 * torch.sum(
+            (gradients[available] + result.gradients[available]) * displacement[None], dim=(1, 2)
+        )
+        actual = result.energies[available] - energies[available]
+        residuals = [float("nan")] * len(request.states)
+        for state, value in zip(torch.nonzero(available).flatten().tolist(), actual - predicted):
+            residuals[state] = float(value)
+        return residuals
+
+    def _continuity_reference(self, identifier: str) -> tuple[torch.Tensor, ...] | None:
+        reference = self.continuity_references.get(identifier)
+        if reference is not None:
+            return reference
+        # After a restart: the restored basis function whose last evaluation this was.
+        for trajectory in self.state.trajectories:
+            electronic = trajectory.electronic
+            if (
+                trajectory.previous_wavefunction is None
+                or trajectory.previous_wavefunction.identifier != identifier
+                or electronic is None
+                or electronic.gradients is None
+            ):
+                continue
+            energies = B.real(electronic.energies, device=self.device)
+            mask = (
+                torch.ones(energies.shape[0], dtype=torch.bool, device=self.device)
+                if electronic.gradient_mask is None
+                else B.boolean(electronic.gradient_mask, device=self.device)
+            )
+            reference = (
+                B.real(trajectory.positions, device=self.device),
+                energies,
+                B.real(electronic.gradients, device=self.device),
+                mask,
+            )
+            self.continuity_references[identifier] = reference
+            return reference
+        return None
 
     def _postprocess_result(
         self,
@@ -777,6 +914,13 @@ class SimulationRunner:
     ) -> ElectronicStructureResult:
         gradients = ElectronicProperties.GRADIENTS in request.properties
         result = result.validate(request)
+        if result.gradients is not None and result.wavefunction is not None:
+            self.continuity_references[result.wavefunction.identifier] = (
+                request.geometry.detach().clone(),
+                result.energies.detach().clone(),
+                result.gradients.detach().clone(),
+                result.gradient_mask.clone(),
+            )
         with self.metrics_lock:
             timings = result.metadata.get("timings", {})
             self.runtime_metrics["electronic_calls"] += 1
@@ -826,14 +970,18 @@ class SimulationRunner:
         if provider_events:
             with self.metrics_lock:
                 for event in provider_events:
-                    self.state.events.append(
-                        {
-                            "time": float(request.time),
-                            "active_state": int(request.active_state),
-                            "request_kind": ("tbf" if gradients else "centroid"),
-                            **copy.deepcopy(event),
-                        }
-                    )
+                    record = {
+                        "time": float(request.time),
+                        "active_state": int(request.active_state),
+                        "request_kind": ("tbf" if gradients else "centroid"),
+                        **copy.deepcopy(event),
+                    }
+                    if event.get("continuity_hint"):
+                        # The step's energy/gradient residuals measure what the hinted change did.
+                        record["energy_gradient_residuals"] = result.metadata.get(
+                            "energy_gradient_residuals"
+                        )
+                    self.state.events.append(record)
         if result.state_overlaps is not None:
             if self._coupling_mode() == "npi":
                 # A provider-certified NPI overlap is the physical
@@ -2062,6 +2210,11 @@ class SimulationRunner:
                 if trajectory.previous_wavefunction is not None
             )
             references.update(self.previous_step_start_snapshot.centroid_wavefunctions.values())
+        self.continuity_references = {
+            identifier: value
+            for identifier, value in self.continuity_references.items()
+            if identifier in references
+        }
         set_references = getattr(self.provider, "set_checkpoint_references", None)
         if callable(set_references):
             set_references(frozenset(references))

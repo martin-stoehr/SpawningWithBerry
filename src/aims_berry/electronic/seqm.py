@@ -14,7 +14,7 @@ of the same TBF (or centroid pair) passes it back as ``request.previous``; it se
 the SCF and supplies ``<Psi_I(previous)|Psi_J(current)>`` for root-phase continuity.
 A basis function without history (a spawned child, a new centroid pair) instead gets
 ``request.seed``, a relative's wavefunction: its state reference (active space, state
-labels) and warm start are reused, but no continuity gate is applied against it.
+labels) and warm start are reused, but the driver's continuity checks do not compare against it.
 
 Units: PySEQM works in eV and Angstrom; results are converted to Hartree and bohr.
 """
@@ -92,11 +92,10 @@ class SeqmProvider(BaseProvider):
     Parameters mirror PySEQM's ``seqm_parameters``: ``method`` (e.g. ``OM3``),
     ``excited_method`` (``casci`` or ``cvx``), and for CASCI ``active_mo_indices``
     (e.g. ``"homo:lumo"``) and ``mult_target``.  ``num_states`` counts the ground
-    state.  Continuity gates follow the PySCF provider: ``ci_root_overlap_min``
-    rejects a step whose energy-ordered roots lose overlap with the previous step of
-    the same TBF, and ``energy_gradient_consistency_tolerance`` rejects a step whose
-    energy change disagrees with the trapezoidal gradient prediction.  Both raise
-    errors the dynamics treat as refinable (it halves the nuclear step).
+    state.  Each result reports the overlaps of its energy-ordered roots with the same
+    roots of the TBF's previous step (``ci_root_diagonal_overlaps``) and, as events with a
+    ``continuity_hint``, changes that make the CVX surfaces jump; the dynamics driver runs the
+    continuity checks (``continuity`` section).
     """
 
     capabilities = ProviderCapabilities(energies=True, gradients=True, nacs=True, hessian=True)
@@ -108,14 +107,12 @@ class SeqmProvider(BaseProvider):
         parameters: Mapping[str, Any] | None = None,
         interface: Mapping[str, Any] | None = None,
         charge: int = 0,
-        continuity: Mapping[str, Any] | None = None,
     ) -> None:
         """``parameters``: PySEQM's ``seqm_parameters``, as for a standalone PySEQM run (``method``,
         ``scf_eps``, ``scf_converger``, ..., and one excited-state block, ``casci_info`` or
         ``cvx_info``, which selects the method); the provider adds only what depends on the
         molecule (``elements``) or on this setup (``n_states`` from ``states``, PySEQM's parameter
-        directory).  ``interface``: aims-berry's per-basis-function settings (`INTERFACE_KEYS`).
-        ``continuity``: ``ci_root_overlap_min``, ``energy_gradient_tolerance``, ``policy``."""
+        directory).  ``interface``: aims-berry's per-basis-function settings (`INTERFACE_KEYS`)."""
         self.num_states = int(states)
         self.charge = int(charge)
         self.options = dict(interface or {})
@@ -128,16 +125,6 @@ class SeqmProvider(BaseProvider):
         native, self.excited_method = _native_parameters(parameters, self.num_states)
         block = native[f"{self.excited_method}_info"]
         self.mult_target = int(block.get("mult_target", 1))
-        continuity = dict(continuity or {})
-        self.continuity_policy = str(continuity.get("policy", "error")).lower()
-        if self.continuity_policy not in {"error", "record"}:
-            raise ElectronicStructureError(
-                "seqm continuity policy must be 'error' or 'record'", retryable=False
-            )
-        self.ci_root_overlap_min = float(continuity.get("ci_root_overlap_min", 0.0))
-        self.energy_gradient_tolerance = float(
-            continuity.get("energy_gradient_tolerance", float("inf"))
-        )
         # Off by default: a density carried over from the previous step can keep the
         # SCF on a metastable branch that later vanishes, which shows up as a jump in
         # all state energies (observed for twisted ethylene).  The atomic guess makes
@@ -962,8 +949,6 @@ class SeqmProvider(BaseProvider):
             raise ElectronicStructureError(
                 f"seqm returned non-target multiplicities {multiplicities}", retryable=False
             )
-        continuity_warnings: list[dict[str, Any]] = []
-
         # Root phases: keep energy order, fix each root's sign by its overlap with
         # the same root of this TBF's previous step (as the PySCF provider does).
         phases = torch.ones(nstate, dtype=B.REAL, device=energies.device)
@@ -975,24 +960,11 @@ class SeqmProvider(BaseProvider):
             diagonal_t = torch.diagonal(overlap)
             phases = torch.where(diagonal_t < 0, -1.0, 1.0).to(B.REAL)
             diagonal = diagonal_t.abs().tolist()
-            if diagonal and min(diagonal) < self.ci_root_overlap_min:
-                warning = {
-                    "kind": "ci_root_overlap",
-                    "diagonal_overlaps": diagonal,
-                    "minimum": self.ci_root_overlap_min,
-                }
-                if self.continuity_policy == "error":
-                    raise ElectronicStructureError(
-                        "seqm CI-root continuity failure: "
-                        f"diagonal_overlaps={diagonal}, minimum={self.ci_root_overlap_min}",
-                        retryable=False,
-                    )
-                continuity_warnings.append(warning)
         wavefunction = _phase_wavefunction(wavefunction, phases)
 
         # Report exactly the requested gradients.  A batch computes the union of all
         # members' gradient states; exposing the extras would make the result (and
-        # the continuity gate below) depend on which other TBFs share the batch.
+        # the driver's continuity checks) depend on which other TBFs share the batch.
         gradient_mask = None
         if gradients is not None and ElectronicProperties.GRADIENTS in request.properties:
             requested_states = list(request.gradient_states or request.states)
@@ -1037,44 +1009,6 @@ class SeqmProvider(BaseProvider):
         )
         projection_change = _projection_change(previous, cvx_record)
         root_change = _lowest_root_change(cvx_record)
-        residuals = None
-        if (
-            gradients is not None
-            and previous is not None
-            and previous.get("gradients") is not None
-            and previous.get("geometry") is not None
-        ):
-            available = previous["gradient_mask"].to(energies.device) & gradient_mask
-            if bool(torch.any(available)):
-                displacement = request.geometry - previous["geometry"].to(energies.device)
-                predicted = 0.5 * torch.sum(
-                    (previous["gradients"].to(energies.device)[available] + gradients[available])
-                    * displacement[None],
-                    dim=(1, 2),
-                )
-                actual = energies[available] - previous["energies"].to(energies.device)[available]
-                residual_values = (actual - predicted).tolist()
-                residuals = [float("nan")] * nstate
-                for slot, state in enumerate(torch.nonzero(available).flatten().tolist()):
-                    residuals[state] = residual_values[slot]
-                worst = max(abs(value) for value in residual_values)
-                if worst > self.energy_gradient_tolerance:
-                    if self.continuity_policy == "error":
-                        raise ElectronicStructureError(
-                            "seqm energy/gradient continuity failure: "
-                            f"residuals={residuals}, tolerance={self.energy_gradient_tolerance}"
-                            + _projection_change_note(projection_change)
-                            + _lowest_root_change_note(root_change),
-                            retryable=False,
-                        )
-                    continuity_warnings.append(
-                        {
-                            "kind": "energy_gradient_residual",
-                            "residuals": residuals,
-                            "tolerance": self.energy_gradient_tolerance,
-                        }
-                    )
-
         identifier = uuid.uuid4().hex
         payload: dict[str, Any] = {
             "wavefunction": wavefunction,
@@ -1101,9 +1035,12 @@ class SeqmProvider(BaseProvider):
             and active_space["source"] != "previous"
         ):
             provider_events.append({"kind": "seqm_active_space", **active_space})
-        for change in (projection_change, root_change):
+        for change, note in (
+            (projection_change, _projection_change_note),
+            (root_change, _lowest_root_change_note),
+        ):
             if change is not None:
-                provider_events.append({**change, "energy_gradient_residuals": residuals})
+                provider_events.append({**change, "continuity_hint": note(change)})
         return ElectronicStructureResult(
             energies=energies,
             gradients=gradients,
@@ -1115,9 +1052,6 @@ class SeqmProvider(BaseProvider):
                 "provider": "seqm",
                 "excited_method": self.excited_method,
                 "ci_root_diagonal_overlaps": diagonal,
-                "energy_gradient_residuals": residuals,
-                "continuity_policy": self.continuity_policy,
-                "continuity_warnings": continuity_warnings,
                 "evaluated_gradient_states": (
                     [] if gradient_mask is None else torch.nonzero(gradient_mask).flatten().tolist()
                 ),
@@ -1199,16 +1133,14 @@ def _projection_change(
     }
 
 
-def _projection_change_note(change: dict[str, Any] | None) -> str:
-    if change is None:
-        return ""
+def _projection_change_note(change: dict[str, Any]) -> str:
     gap = change["hessian_gap_eV"]
     return (
-        f"; the number of projected CVX vectors changed {change['from_n_proj']} -> "
+        f"the number of projected CVX vectors changed {change['from_n_proj']} -> "
         f"{change['to_n_proj']} at this step"
         + ("" if gap is None else f" (lambda_2 - lambda_1 = {gap:.3f} eV)")
         + ", which makes the CVX surfaces jump: project two vectors throughout "
-        "(provider_option cvx_n_proj 2) to keep them continuous"
+        "(cvx_info: {n_proj: 2} in the seqm settings) to keep them continuous"
     )
 
 
@@ -1227,16 +1159,15 @@ def _lowest_root_change(cvx_record: dict[str, Any] | None) -> dict[str, Any] | N
     }
 
 
-def _lowest_root_change_note(change: dict[str, Any] | None) -> str:
-    if change is None:
-        return ""
+def _lowest_root_change_note(change: dict[str, Any]) -> str:
     gap = change["hessian_gap_eV"]
     return (
-        "; the lowest orbital-Hessian mode of the CVX reference changed at this step (PySEQM "
+        "the lowest orbital-Hessian mode of the CVX reference changed at this step (PySEQM "
         "re-selected it"
         + ("" if gap is None else f"; lambda_2 - lambda_1 = {gap:.3f} eV")
         + "), so the CVX surfaces jump: project more vectors "
-        f"(provider_option cvx_n_proj {int(change['n_proj'] or 1) + 1}) to keep them continuous"
+        f"(cvx_info: {{n_proj: {int(change['n_proj'] or 1) + 1}}} in the seqm settings) to keep "
+        "them continuous"
     )
 
 
@@ -1374,19 +1305,13 @@ def legacy_settings(options: Mapping[str, Any], excited_method: str) -> tuple[di
 
 def from_config(config) -> SeqmProvider:
     """The provider of the electronic section: PySEQM's parameters (``electronic.seqm``), the
-    interface settings, the molecule's charge, and (until the driver runs them) the continuity
-    checks."""
+    interface settings and the molecule's charge."""
     electronic = config.electronic
     provider = SeqmProvider(
         states=electronic.states,
         parameters=electronic.settings,
         interface=electronic.interface,
         charge=config.system.charge,
-        continuity={
-            "ci_root_overlap_min": config.continuity.ci_root_overlap_min,
-            "energy_gradient_tolerance": config.continuity.energy_gradient_tolerance,
-            "policy": config.continuity.policy,
-        },
     )
     if electronic.method is not None and electronic.method.lower() != provider.excited_method:
         raise ElectronicStructureError(

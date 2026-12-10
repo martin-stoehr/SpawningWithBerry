@@ -175,7 +175,6 @@ def test_seed_starts_a_new_basis_function_on_its_relatives_space():
     np.testing.assert_allclose(child.energies.cpu(), tracked.energies.cpu(), atol=1e-10)
     # a seed is not a history: no continuity diagnostics against it
     assert child.metadata["ci_root_diagonal_overlaps"] is None
-    assert child.metadata["energy_gradient_residuals"] is None
 
 
 def test_seed_overrides_the_static_space_without_pi_selection():

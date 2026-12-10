@@ -328,7 +328,7 @@ def test_pyseqm_parameters_reach_pyseqm_unchanged():
 
 def test_a_reselected_lowest_cvx_root_is_an_event(cvx):
     """A warm start that follows a mode which is not the lowest any more: PySEQM re-selects the lowest
-    (warm_root_check), and the provider reports it; a failed continuity gate would say why."""
+    (warm_root_check), and the provider reports it with a hint for a failed continuity check."""
     geometry = _distorted(seed=11, scale=0.05)
     two = SeqmProvider(
         states=3, parameters={"scf_converger": [4, {}], "cvx_info": {"n_proj": 2}}
@@ -353,12 +353,13 @@ def test_a_reselected_lowest_cvx_root_is_an_event(cvx):
     from aims_berry.electronic.seqm import _lowest_root_change_note
 
     note = _lowest_root_change_note(event)
-    assert "lowest orbital-Hessian mode" in note and "cvx_n_proj 2" in note
+    assert "lowest orbital-Hessian mode" in note and "n_proj: 2" in note
+    assert event["continuity_hint"] == note
 
 
 def test_a_change_of_projected_cvx_vectors_is_an_event(cvx):
     """PySEQM decides the number of projected vectors per call; a TBF whose number differs from its
-    previous step's gets an event (both directions), and a failed continuity gate names the change."""
+    previous step's gets an event (both directions), with a hint for a failed continuity check."""
     geometry = _distorted(seed=11, scale=0.05)
     first = cvx.evaluate(_request(geometry))
     assert first.wavefunction.payload["cvx_n_proj"] == first.metadata["cvx"]["n_proj"] == 1
@@ -374,12 +375,13 @@ def test_a_change_of_projected_cvx_vectors_is_an_event(cvx):
         e for e in changed.metadata["provider_events"] if e["kind"] == "seqm_cvx_projection_change"
     ]
     assert (event["from_n_proj"], event["to_n_proj"]) == (2, 1)
-    assert event["hessian_gap_eV"] > 0 and "energy_gradient_residuals" in event
+    assert event["hessian_gap_eV"] > 0
     json.dumps(event)
     from aims_berry.electronic.seqm import _projection_change_note
 
     note = _projection_change_note(event)
     assert "changed 2 -> 1" in note and "jump" in note
+    assert event["continuity_hint"] == note
 
 
 @pytest.mark.filterwarnings("ignore:The PyTorch API of nested tensors:UserWarning")

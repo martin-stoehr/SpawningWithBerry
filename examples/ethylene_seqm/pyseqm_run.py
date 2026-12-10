@@ -47,17 +47,12 @@ INTERFACE = {
 
 
 def make_provider(config) -> SeqmProvider:
-    continuity = config.continuity  # the input's continuity checks
+    # The continuity checks are the driver's (the input's continuity section).
     return SeqmProvider(
         states=config.electronic.states,
         parameters=SEQM_PARAMETERS,
         interface=INTERFACE,
         charge=config.system.charge,
-        continuity={
-            "ci_root_overlap_min": continuity.ci_root_overlap_min,
-            "energy_gradient_tolerance": continuity.energy_gradient_tolerance,
-            "policy": continuity.policy,
-        },
     )
 
 

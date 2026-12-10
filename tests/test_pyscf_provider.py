@@ -9,7 +9,6 @@ from aims_berry import backend as B
 from aims_berry import load_config
 from aims_berry.electronic.base import (
     ElectronicProperties,
-    ElectronicStructureError,
     ElectronicStructureRequest,
 )
 from aims_berry.electronic.pyscf import _energy_ordered_root_phases, from_config
@@ -23,25 +22,18 @@ def test_ethylene_overlap_assignment_is_diagnostic_not_an_adiabatic_permutation(
         (Path(__file__).parent / "data" / "ethylene_seed87063_continuity_failure.json").read_text()
     )
     overlap = np.asarray(fixture["rejected_tracking_overlap"])
-    phases, assignment, diagonal = _energy_ordered_root_phases(overlap, 0.0)
+    phases, assignment, diagonal = _energy_ordered_root_phases(overlap)
     assert assignment.tolist() == fixture["rejected_assignment_suggestion"]
     assert np.argmin(fixture["rejected_raw_energy_order_hartree"]) == 0
     assert np.allclose(np.abs(phases), 1.0)
+    # Below a 0.7 gate: the driver rejects the step (test_driver_continuity).
     assert diagonal[1] == pytest.approx(0.09290320)
-    with pytest.raises(ElectronicStructureError, match="CI-root continuity failure"):
-        _energy_ordered_root_phases(overlap, 0.7)
-    recorded_phases, recorded_assignment, recorded_diagonal = _energy_ordered_root_phases(
-        overlap, 0.7, enforce=False
-    )
-    assert np.allclose(np.abs(recorded_phases), 1.0)
-    assert recorded_assignment.tolist() == fixture["rejected_assignment_suggestion"]
-    assert recorded_diagonal[1] == pytest.approx(0.09290320)
 
     # The raw CI arrays live in different active-orbital gauges.  Once the
     # determinant overlap includes that orbital transformation, all three
     # physical energy-ordered roots are continuous and comfortably pass the gate.
     proper = np.asarray(fixture["orbital_aware_root_overlap"])
-    _phases, proper_assignment, proper_diagonal = _energy_ordered_root_phases(proper, 0.7)
+    _phases, proper_assignment, proper_diagonal = _energy_ordered_root_phases(proper)
     assert proper_assignment.tolist() == fixture["orbital_aware_assignment"]
     assert np.min(proper_diagonal) > 0.99
     assert (
@@ -161,7 +153,8 @@ def test_h3_sa_casscf_energies_gradients_and_nacs():
     continued = tracked.evaluate(tracked_request)
     singular_values = continued.metadata["active_space_singular_values"]
     assert singular_values is not None and np.min(singular_values) > 0.99
-    assert continued.metadata["energy_gradient_residuals"] is not None
+    assert min(continued.metadata["ci_root_diagonal_overlaps"]) > 0.99
+    assert continued.metadata["continuity_violations"] == []
 
 
 @pytest.mark.skipif(
