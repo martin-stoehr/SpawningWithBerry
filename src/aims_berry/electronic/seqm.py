@@ -1041,6 +1041,12 @@ class SeqmProvider(BaseProvider):
                     elif bool(nac_mask[bra, ket]):
                         evaluated_pairs.append([bra, ket])
 
+        cvx_record = (
+            _cvx_diagnostics(exc_data, molecule, warm_started)
+            if self.excited_method == "cvx"
+            else None
+        )
+        projection_change = _projection_change(previous, cvx_record)
         residuals = None
         if (
             gradients is not None
@@ -1066,7 +1072,8 @@ class SeqmProvider(BaseProvider):
                     if self.continuity_policy == "error":
                         raise ElectronicStructureError(
                             "seqm energy/gradient continuity failure: "
-                            f"residuals={residuals}, tolerance={self.energy_gradient_tolerance}",
+                            f"residuals={residuals}, tolerance={self.energy_gradient_tolerance}"
+                            + _projection_change_note(projection_change),
                             retryable=False,
                         )
                     continuity_warnings.append(
@@ -1091,6 +1098,8 @@ class SeqmProvider(BaseProvider):
             payload["warm_start"] = warm
         if state_reference is not None:
             payload["state_reference"] = state_reference
+        if cvx_record is not None:
+            payload["cvx_n_proj"] = cvx_record["n_proj"]
         self._states[identifier] = payload
         # A basis function starting its tracked active space records how it was chosen; without
         # tracking every call uses the static list and there is nothing to record.
@@ -1101,6 +1110,8 @@ class SeqmProvider(BaseProvider):
             and active_space["source"] != "previous"
         ):
             provider_events.append({"kind": "seqm_active_space", **active_space})
+        if projection_change is not None:
+            provider_events.append({**projection_change, "energy_gradient_residuals": residuals})
         return ElectronicStructureResult(
             energies=energies,
             gradients=gradients,
@@ -1120,11 +1131,7 @@ class SeqmProvider(BaseProvider):
                 ),
                 "tracked_state_order": state_order,
                 "active_space": active_space,
-                "cvx": (
-                    _cvx_diagnostics(exc_data, molecule, warm_started)
-                    if self.excited_method == "cvx"
-                    else None
-                ),
+                "cvx": cvx_record,
                 "provider_events": provider_events,
                 "evaluated_nac_pairs": evaluated_pairs,
                 "screened_nac_pairs": screened_pairs,
@@ -1173,6 +1180,41 @@ def _cvx_diagnostics(exc_data: dict[str, Any], molecule: int, warm_started: bool
         "projects_lowest": bool(projected)
         and all(abs(a - b) < 1.0e-6 for a, b in zip(sorted(projected), lowest)),
     }
+
+
+def _projection_change(
+    previous: dict[str, Any] | None, cvx_record: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The number of projected CVX vectors changed since this basis function's previous step.
+
+    PySEQM decides it per call (two when lambda_2 - lambda_1 < gap_threshold), so the CVX surfaces
+    jump at both changes, from one to two vectors and back; the step's energy/gradient residual
+    measures the jump.
+    """
+    if previous is None or cvx_record is None or previous.get("cvx_n_proj") is None:
+        return None
+    before, after = int(previous["cvx_n_proj"]), cvx_record["n_proj"]
+    if after is None or before == after:
+        return None
+    lowest = sorted(cvx_record["lowest_hessian_eigenvalues_eV"] or [])
+    return {
+        "kind": "seqm_cvx_projection_change",
+        "from_n_proj": before,
+        "to_n_proj": int(after),
+        "hessian_gap_eV": lowest[1] - lowest[0] if len(lowest) > 1 else None,
+    }
+
+
+def _projection_change_note(change: dict[str, Any] | None) -> str:
+    if change is None:
+        return ""
+    gap = change["hessian_gap_eV"]
+    return (
+        f"; the number of projected CVX vectors changed {change['from_n_proj']} -> "
+        f"{change['to_n_proj']} at this step"
+        + ("" if gap is None else f" (lambda_2 - lambda_1 = {gap:.3f} eV)")
+        + ", which makes the CVX surfaces jump"
+    )
 
 
 def _phase_wavefunction(wavefunction: dict[str, Any], phases: torch.Tensor) -> dict[str, Any]:

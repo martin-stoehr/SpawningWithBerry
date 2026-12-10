@@ -302,6 +302,32 @@ def test_cvx_results_record_how_the_reference_was_found(cvx):
     json.dumps(second.metadata["cvx"])  # stored with the run's history
 
 
+def test_a_change_of_projected_cvx_vectors_is_an_event(cvx):
+    """PySEQM decides the number of projected vectors per call; a TBF whose number differs from its
+    previous step's gets an event (both directions), and a failed continuity gate names the change."""
+    geometry = _distorted(seed=11, scale=0.05)
+    first = cvx.evaluate(_request(geometry))
+    assert first.wavefunction.payload["cvx_n_proj"] == first.metadata["cvx"]["n_proj"] == 1
+    same = cvx.evaluate(_request(geometry + 0.002, previous=first.wavefunction))
+    assert not [
+        e for e in same.metadata["provider_events"] if e["kind"] == "seqm_cvx_projection_change"
+    ]
+    previous = dataclasses.replace(
+        first.wavefunction, payload={**first.wavefunction.payload, "cvx_n_proj": 2}
+    )
+    changed = cvx.evaluate(_request(geometry + 0.002, previous=previous))
+    (event,) = [
+        e for e in changed.metadata["provider_events"] if e["kind"] == "seqm_cvx_projection_change"
+    ]
+    assert (event["from_n_proj"], event["to_n_proj"]) == (2, 1)
+    assert event["hessian_gap_eV"] > 0 and "energy_gradient_residuals" in event
+    json.dumps(event)
+    from aims_berry.electronic.seqm import _projection_change_note
+
+    note = _projection_change_note(event)
+    assert "changed 2 -> 1" in note and "jump" in note
+
+
 @pytest.mark.filterwarnings("ignore:The PyTorch API of nested tensors:UserWarning")
 def test_ground_state_hessian_matches_finite_differences(provider):
     geometry = _distorted(seed=11, scale=0.05)
