@@ -35,7 +35,8 @@ the simulation. Subclassing `BaseProvider` supplies no-op implementations.
 
 ## PySCF (`provider: pyscf`)
 
-The settings (`electronic.pyscf`) are `basis`, `scf_method` (`rhf`, `rohf`),
+The settings (`electronic.pyscf`) are `method` (`sa_casscf`, the default and for now the only
+one), `basis`, `scf_method` (`rhf`, `rohf`),
 `active_electrons`, `active_orbitals`, `state_weights` (one per state, summing to one; equal
 by default) and the options below; `system.charge` and `system.spin` give the molecule.
 
@@ -43,7 +44,7 @@ by default) and the options below; `system.charge` and `system.spin` give the mo
 electronic:
   provider: pyscf
   states: 3
-  pyscf: {basis: 6-31g*, scf_method: rhf, active_electrons: 2, active_orbitals: 2, density_fit: true}
+  pyscf: {method: sa_casscf, basis: 6-31g*, scf_method: rhf, active_electrons: 2, active_orbitals: 2}
 ```
 
 For large PySCF exploratory calculations, `density_fit: true` enables PySCF density fitting;

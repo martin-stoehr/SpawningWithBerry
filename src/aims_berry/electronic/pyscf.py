@@ -657,8 +657,20 @@ class PySCFProvider(BaseProvider):
             }
 
 
+METHODS = ("sa_casscf",)
+
+
 def from_config(config) -> PySCFProvider:
+    """The provider of the electronic section: ``electronic.pyscf`` (``method``, ``basis``,
+    ``scf_method``, the active space, ``state_weights`` and the provider options) and the
+    molecule's charge and spin."""
     settings = dict(config.electronic.settings)
+    method = str(settings.pop("method", "sa_casscf")).lower()
+    if method not in METHODS:
+        raise ElectronicStructureError(
+            f"pyscf method {method!r}: the pyscf provider provides {', '.join(METHODS)}",
+            retryable=False,
+        )
     weights = tuple(float(w) for w in settings.pop("state_weights", ()) or ())
     if settings.get("active_electrons") is None or settings.get("active_orbitals") is None:
         raise ElectronicStructureError(

@@ -125,10 +125,10 @@ strain are recorded as an `initial_condition` event (`events.jsonl`).
 
 The section is what running the provider standalone would take: `aims-berry single-point` builds
 the provider from it alone, and the provider's settings select its method as they would standalone
-(seqm: the `casci_info` or `cvx_info` block of PySEQM's parameters; pyscf: SA-CASSCF). For `seqm`
+(seqm: the `casci_info` or `cvx_info` block of PySEQM's parameters; pyscf: `method: sa_casscf`). For `seqm`
 it gives exactly the energies and gradients of the same
 PySEQM calculation run directly. The settings are the provider's native ones (for `seqm`,
-PySEQM's `seqm_parameters`; for `pyscf`, `basis`, `scf_method`, `active_electrons`,
+PySEQM's `seqm_parameters`; for `pyscf`, `method`, `basis`, `scf_method`, `active_electrons`,
 `active_orbitals`, `state_weights` and the options in `docs/providers.md`; for `custom`, `factory:
 module:function`, a function of the configuration that returns the provider). With
 `device: cuda` and `dynamics.device: cpu` the dynamics' small tensors stay on the CPU and only
@@ -385,7 +385,7 @@ suffix.
 | `hessian`, `hessian_units`, `temperature` | `initial_conditions.hessian`, `.hessian_units`, `.temperature` |
 | `wigner_min_wavenumber`, `max_initial_bond_strain` | `initial_conditions.min_wavenumber`, `.max_bond_strain` |
 | `provider`, `num_states`, `electronic_device` | `electronic.provider`, `.states`, `.device` |
-| `electronic_method` | seqm: the `casci_info` or `cvx_info` block; pyscf: `sa_casscf` only; others: ignored |
+| `electronic_method` | seqm: the `casci_info` or `cvx_info` block; pyscf: `electronic.pyscf.method` (`sa_casscf`); others: ignored |
 | `provider_option electronic_workers N` | `electronic.workers` |
 | `provider_option NAME VALUE` | `electronic.<provider>.NAME` (seqm: see below) |
 | `scf_method`, `basis`, `active_electrons`, `active_orbitals`, `state_weights` | `electronic.pyscf.*` |

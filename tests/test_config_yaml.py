@@ -226,3 +226,20 @@ def test_the_provider_settings_select_the_method(tmp_path):
     keyword.write_text(common + "provider pyscf\nelectronic_method casci\nactive_electrons 2\n")
     with pytest.raises(ConfigError, match="sa_casscf"):
         load_config(keyword)
+    keyword.write_text(common + "provider pyscf\nelectronic_method sa_casscf\n")
+    assert load_config(keyword).electronic.settings["method"] == "sa_casscf"
+
+
+def test_the_pyscf_method_is_a_pyscf_setting(tmp_path):
+    from aims_berry.electronic.base import ElectronicStructureError
+    from aims_berry.electronic.pyscf import from_config
+
+    (tmp_path / "h.xyz").write_text("1\nh\nH 0 0 0\n")
+    path = tmp_path / "in.yaml"
+    pyscf = "  pyscf: {method: METHOD, active_electrons: 1, active_orbitals: 2}\n"
+    text = "system:\n  geometry: h.xyz\n  spin: 1\nelectronic:\n  provider: pyscf\n  states: 2\n"
+    path.write_text(text + pyscf.replace("METHOD", "casscf"))
+    with pytest.raises(ElectronicStructureError, match="provides sa_casscf"):
+        from_config(load_config(path))
+    path.write_text(text + pyscf.replace("METHOD", "sa_casscf"))
+    assert "method" not in from_config(load_config(path)).options

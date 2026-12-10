@@ -13,6 +13,7 @@ electronic:
   provider: pyscf
   states: 2
   pyscf:
+    method: sa_casscf   # SA-CASSCF, the only method of the pyscf provider
     scf_method: rohf
     basis: sto-3g
     active_electrons: 3

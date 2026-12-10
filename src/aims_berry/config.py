@@ -395,7 +395,8 @@ def _electronic_values(values: dict[str, Any]) -> dict[str, Any]:
     if "method" in values:
         raise ConfigError(
             "electronic.method: the provider's settings select the method, as for a standalone "
-            "run (seqm: a casci_info or cvx_info block in electronic.seqm; pyscf: SA-CASSCF)"
+            "run (seqm: a casci_info or cvx_info block in electronic.seqm; pyscf: method in "
+            "electronic.pyscf)"
         )
     if provider and provider in values:
         if "settings" in values:
@@ -843,8 +844,12 @@ def legacy_to_sections(flat: Mapping[str, Any]) -> dict[str, Any]:
     if provider == "seqm":
         method = str(options.pop("excited_method", method or "casci")).lower()
         method = method if method in {"casci", "cvx"} else "casci"
-    elif provider == "pyscf" and method is not None and str(method).lower() != "sa_casscf":
-        raise ConfigError(f"electronic_method {method!r}: the pyscf provider provides sa_casscf")
+    elif provider == "pyscf":
+        settings["method"] = str(method or "sa_casscf").lower()
+        if settings["method"] != "sa_casscf":
+            raise ConfigError(
+                f"electronic_method {method!r}: the pyscf provider provides sa_casscf"
+            )
     for key, value in options.items():
         if key in _LEGACY_CONTINUITY:
             nested["continuity"][_LEGACY_CONTINUITY[key]] = value

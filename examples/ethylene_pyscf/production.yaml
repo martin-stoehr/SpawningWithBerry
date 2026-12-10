@@ -14,6 +14,7 @@ electronic:
   provider: pyscf
   states: 3
   pyscf:
+    method: sa_casscf   # SA-CASSCF, the only method of the pyscf provider
     scf_method: rhf
     basis: 6-31g*
     active_electrons: 2
