@@ -1,6 +1,5 @@
 import csv
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import h5py
@@ -16,6 +15,15 @@ from aims_berry import (
     run,
 )
 from aims_berry.analysis import RunDataset
+from aims_berry.config import (
+    DynamicsConfig,
+    ElectronicConfig,
+    EnergyConfig,
+    InitialConditionsConfig,
+    OutputConfig,
+    SpawningConfig,
+    SystemConfig,
+)
 from aims_berry.core import MatrixSet
 from aims_berry.electronic.base import (
     ElectronicProperties,
@@ -52,18 +60,30 @@ def test_certified_npi_transport_is_not_polar_aligned_away(tmp_path):
     xyz = tmp_path / "cone.xyz"
     xyz.write_text("1\ncone\nH 0.45 0.10 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=0.1,
-        simulation_time=0.0,
-        electronic_method="analytic_model",
-        coupling_mode="npi",
-        spawn_metric="tdc",
-        spawn_momentum="isotropic",
-        run_directory=tmp_path / "cone-run",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="analytic_model",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.1,
+            simulation_time=0.0,
+            coupling_mode="npi",
+        ),
+        spawning=SpawningConfig(
+            metric="tdc",
+            momentum="isotropic",
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "cone-run",
+        ),
     )
     runner = SimulationRunner(config, PySpawnTestCone())
     first = runner._evaluate(np.asarray([[0.45, 0.10, 0.0]]), 1, 0.0)
@@ -78,15 +98,25 @@ def test_checkpoint_restart_can_extend_simulation_endpoint(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nextended restart\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=0.1,
-        simulation_time=0.2,
-        electronic_method="custom",
-        run_directory=tmp_path / "extended-restart",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.1,
+            simulation_time=0.2,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "extended-restart",
+        ),
     )
     provider = CallableProvider(flat_provider)
     initial = run(config, provider)
@@ -100,7 +130,7 @@ def test_checkpoint_restart_can_extend_simulation_endpoint(tmp_path):
 
     assert extended.state.quantum_time == pytest.approx(0.4)
     metadata = json.loads((extended.checkpoint / "checkpoint.json").read_text())
-    assert metadata["config"]["simulation_time"] == pytest.approx(0.4)
+    assert metadata["config"]["dynamics"]["simulation_time"] == pytest.approx(0.4)
     with pytest.raises(ValueError, match="no earlier"):
         restart_from_checkpoint(
             extended.checkpoint,
@@ -113,16 +143,26 @@ def test_optional_xyz_history_export_uses_angstrom_and_committed_frames(tmp_path
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nxyz export\nH 1 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=0.1,
-        simulation_time=0.0,
-        electronic_method="custom",
-        write_xyz=True,
-        run_directory=tmp_path / "xyz-run",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.1,
+            simulation_time=0.0,
+        ),
+        output=OutputConfig(
+            xyz=True,
+            run_directory=tmp_path / "xyz-run",
+        ),
     )
     result = run(config, CallableProvider(flat_provider))
     exported = result.run_directory / "geometries/step-00000000/tbf-0000-00.xyz"
@@ -141,18 +181,30 @@ def test_classical_energy_tolerance_can_be_stricter_than_quantum_gate(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nclassical gate\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=1.0,
-        simulation_time=0.0,
-        electronic_method="custom",
-        energy_tolerance=5.0e-3,
-        classical_energy_tolerance=2.0e-4,
-        classical_energy_numerical_margin=1.0e-8,
-        run_directory=tmp_path / "classical-gate",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=0.0,
+        ),
+        energy=EnergyConfig(
+            tolerance=5.0e-3,
+            classical_tolerance=2.0e-4,
+            classical_numerical_margin=1.0e-8,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "classical-gate",
+        ),
     )
     runner = SimulationRunner(config, CallableProvider(flat_provider))
     trajectory = runner.state.trajectories[0]
@@ -175,17 +227,29 @@ def test_classical_energy_record_policy_logs_and_continues(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nclassical record policy\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=1.0,
-        simulation_time=0.0,
-        electronic_method="custom",
-        classical_energy_tolerance=2.0e-4,
-        classical_energy_policy="record",
-        run_directory=tmp_path / "classical-record",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=0.0,
+        ),
+        energy=EnergyConfig(
+            classical_tolerance=2.0e-4,
+            classical_policy="record",
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "classical-record",
+        ),
     )
     runner = SimulationRunner(config, CallableProvider(flat_provider))
     trajectory = runner.state.trajectories[0]
@@ -214,19 +278,31 @@ def test_classical_energy_violation_retries_velocity_verlet_transactionally(tmp_
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nadaptive classical step\nH 1 0 0\n")
     config = SimulationConfig(
-        nuclear_substepping="global",  # exercises whole-step refinement
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=1.0,
-        minimum_nuclear_time_step=0.25,
-        simulation_time=1.0,
-        electronic_method="custom",
-        nuclear_masses=(1.0, 1.0e30, 1.0e30),
-        classical_energy_tolerance=1.0e-3,
-        run_directory=tmp_path / "adaptive-classical",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+            masses=(1.0, 1.0e30, 1.0e30),
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            nuclear_substepping="global",  # exercises whole-step refinement
+            time_step=1.0,
+            minimum_nuclear_time_step=0.25,
+            simulation_time=1.0,
+        ),
+        energy=EnergyConfig(
+            classical_tolerance=1.0e-3,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "adaptive-classical",
+        ),
     )
     runner = SimulationRunner(config, CallableProvider(harmonic_provider))
     result = runner.propagate(stop_after_step=1)
@@ -269,25 +345,37 @@ def test_classical_energy_adaptation_stops_with_diagnostic_at_floor(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nadaptive floor\nH 1 0 0\n")
     config = SimulationConfig(
-        nuclear_substepping="global",  # exercises whole-step refinement
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=1.0,
-        minimum_nuclear_time_step=0.5,
-        simulation_time=1.0,
-        electronic_method="custom",
-        nuclear_masses=(1.0, 1.0e30, 1.0e30),
-        classical_energy_tolerance=1.0e-3,
-        run_directory=tmp_path / "adaptive-floor",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+            masses=(1.0, 1.0e30, 1.0e30),
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            nuclear_substepping="global",  # exercises whole-step refinement
+            time_step=1.0,
+            minimum_nuclear_time_step=0.5,
+            simulation_time=1.0,
+        ),
+        energy=EnergyConfig(
+            classical_tolerance=1.0e-3,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "adaptive-floor",
+        ),
     )
     runner = SimulationRunner(config, CallableProvider(harmonic_provider))
     with pytest.raises(RuntimeError, match="classical energy violation"):
         runner.propagate()
     checkpoint = json.loads(
-        (config.run_directory / "checkpoint/current/checkpoint.json").read_text()
+        (config.output.run_directory / "checkpoint/current/checkpoint.json").read_text()
     )
     assert checkpoint["runtime"]["active_step_snapshot"] is not None
     assert checkpoint["runtime"]["forced_nuclear_time_steps"] == {"0.000000000000": 0.5}
@@ -298,16 +386,28 @@ def test_quantum_energy_policy_records_or_rejects_without_changing_amplitudes(tm
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nquantum energy policy\nH 0 0 0\n")
     base = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=1.0,
-        simulation_time=0.0,
-        electronic_method="custom",
-        energy_tolerance=1.0e-3,
-        run_directory=tmp_path / "quantum-record",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=0.0,
+        ),
+        energy=EnergyConfig(
+            tolerance=1.0e-3,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "quantum-record",
+        ),
     )
     runner = SimulationRunner(base, CallableProvider(flat_provider))
     runner.state.matrices = MatrixSet(np.eye(1), np.zeros((1, 1)), np.zeros((1, 1)))
@@ -321,10 +421,8 @@ def test_quantum_energy_policy_records_or_rejects_without_changing_amplitudes(tm
     runner.close()
 
     strict = SimulationRunner(
-        replace(
-            base,
-            quantum_energy_policy="error",
-            run_directory=tmp_path / "quantum-error",
+        base.with_changes(
+            energy={"quantum_policy": "error"}, output={"run_directory": tmp_path / "quantum-error"}
         ),
         CallableProvider(flat_provider),
     )
@@ -340,17 +438,29 @@ def test_short_run_writes_history_and_exact_checkpoint(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=0.05,
-        simulation_time=0.1,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "run",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.05,
+            simulation_time=0.1,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "run",
+        ),
     )
     provider = CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True))
     result = run(config, provider)
@@ -412,18 +522,30 @@ def test_interrupted_restart_matches_uninterrupted_run(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     base = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=0.05,
-        simulation_time=0.15,
-        random_seed=77,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "resumed",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+            seed=77,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.05,
+            simulation_time=0.15,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "resumed",
+        ),
     )
     capabilities = ProviderCapabilities(nacs=True)
     runner = SimulationRunner(base, CallableProvider(flat_provider, capabilities=capabilities))
@@ -431,7 +553,7 @@ def test_interrupted_restart_matches_uninterrupted_run(tmp_path):
     assert partial.state.step == 1
     resumed = run(base, CallableProvider(flat_provider, capabilities=capabilities), restart=True)
     uninterrupted = run(
-        replace(base, run_directory=tmp_path / "uninterrupted"),
+        base.with_changes(output={"run_directory": tmp_path / "uninterrupted"}),
         CallableProvider(flat_provider, capabilities=capabilities),
     )
     assert [t.identifier for t in resumed.state.trajectories] == [
@@ -451,18 +573,30 @@ def test_mid_outer_step_failure_rolls_back_before_restart(tmp_path, monkeypatch)
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=0.05,
-        simulation_time=0.15,
-        random_seed=19,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "failed-step",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+            seed=19,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.05,
+            simulation_time=0.15,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "failed-step",
+        ),
     )
     capabilities = ProviderCapabilities(nacs=True)
     original = simulation_module.adaptive_cayley_step
@@ -478,17 +612,19 @@ def test_mid_outer_step_failure_rolls_back_before_restart(tmp_path, monkeypatch)
     monkeypatch.setattr(simulation_module, "adaptive_cayley_step", fail_once)
     with np.testing.assert_raises_regex(RuntimeError, "injected outer-step failure"):
         run(config, CallableProvider(flat_provider, capabilities=capabilities))
-    failed = json.loads((config.run_directory / "checkpoint/current/checkpoint.json").read_text())
+    failed = json.loads(
+        (config.output.run_directory / "checkpoint/current/checkpoint.json").read_text()
+    )
     assert failed["runtime"]["active_step_snapshot"] is not None
     assert failed["trajectories"][0]["time"] == 0.05
     assert failed["quantum_time"] == 0.05
-    with h5py.File(config.run_directory / "simulation.h5") as handle:
+    with h5py.File(config.output.run_directory / "simulation.h5") as handle:
         assert sorted(handle["steps"]) == ["00000000"]
 
     monkeypatch.setattr(simulation_module, "adaptive_cayley_step", original)
     resumed = run(config, CallableProvider(flat_provider, capabilities=capabilities), restart=True)
     uninterrupted = run(
-        replace(config, run_directory=tmp_path / "uninterrupted-step"),
+        config.with_changes(output={"run_directory": tmp_path / "uninterrupted-step"}),
         CallableProvider(flat_provider, capabilities=capabilities),
     )
     assert np.array_equal(resumed.state.amplitudes, uninterrupted.state.amplitudes)
@@ -521,24 +657,38 @@ def test_spawn_rolls_back_and_replays_coupled_amplitudes_across_restart(tmp_path
     xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
     momenta.write_text("185 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=1.0,
-        simulation_time=12.0,
-        initial_condition="file",
-        momenta=momenta,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=0.03,
-        population_to_spawn=0.05,
-        spawn_cooldown=100.0,
-        spawn_overlap_max=0.99,
-        max_trajectories=2,
-        norm_tolerance=1e-4,
-        run_directory=tmp_path / "resumed",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+            method="file",
+            momenta=momenta,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=12.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=0.03,
+            population=0.05,
+            cooldown=100.0,
+            overlap_max=0.99,
+            max_trajectories=2,
+        ),
+        energy=EnergyConfig(
+            norm_tolerance=1e-4,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "resumed",
+        ),
     )
     capabilities = ProviderCapabilities(nacs=True)
     partial = SimulationRunner(
@@ -552,7 +702,7 @@ def test_spawn_rolls_back_and_replays_coupled_amplitudes_across_restart(tmp_path
         restart=True,
     )
     uninterrupted = run(
-        replace(config, run_directory=tmp_path / "uninterrupted"),
+        config.with_changes(output={"run_directory": tmp_path / "uninterrupted"}),
         CallableProvider(localized_coupling_provider, capabilities=capabilities),
     )
     spawn = next(event for event in resumed.events if event.get("kind") == "spawn")
@@ -579,24 +729,38 @@ def test_injected_replay_failure_restarts_from_transaction_entry(tmp_path, monke
     xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
     momenta.write_text("185 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=1.0,
-        simulation_time=12.0,
-        initial_condition="file",
-        momenta=momenta,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=0.03,
-        population_to_spawn=0.05,
-        spawn_cooldown=100.0,
-        spawn_overlap_max=0.99,
-        max_trajectories=2,
-        norm_tolerance=1e-4,
-        run_directory=tmp_path / "failed-replay",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+            method="file",
+            momenta=momenta,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=12.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=0.03,
+            population=0.05,
+            cooldown=100.0,
+            overlap_max=0.99,
+            max_trajectories=2,
+        ),
+        energy=EnergyConfig(
+            norm_tolerance=1e-4,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "failed-replay",
+        ),
     )
     capabilities = ProviderCapabilities(nacs=True)
     original = simulation_module.adaptive_cayley_step
@@ -612,11 +776,11 @@ def test_injected_replay_failure_restarts_from_transaction_entry(tmp_path, monke
     monkeypatch.setattr(simulation_module, "adaptive_cayley_step", fail_once)
     with np.testing.assert_raises_regex(RuntimeError, "injected replay failure"):
         run(config, CallableProvider(localized_coupling_provider, capabilities=capabilities))
-    checkpoint = config.run_directory / "checkpoint/current/checkpoint.json"
+    checkpoint = config.output.run_directory / "checkpoint/current/checkpoint.json"
     failed_metadata = json.loads(checkpoint.read_text())
     assert failed_metadata["step"] == 3
     assert failed_metadata["runtime"]["active_replay"] is not None
-    with h5py.File(config.run_directory / "simulation.h5") as handle:
+    with h5py.File(config.output.run_directory / "simulation.h5") as handle:
         assert int(handle["steps"].attrs["committed_through"]) == 3
         assert sorted(handle["replay"].keys())
 
@@ -627,7 +791,7 @@ def test_injected_replay_failure_restarts_from_transaction_entry(tmp_path, monke
         restart=True,
     )
     uninterrupted = run(
-        replace(config, run_directory=tmp_path / "uninterrupted-replay"),
+        config.with_changes(output={"run_directory": tmp_path / "uninterrupted-replay"}),
         CallableProvider(localized_coupling_provider, capabilities=capabilities),
     )
     assert np.allclose(resumed.state.amplitudes, uninterrupted.state.amplitudes, atol=1e-12)
@@ -649,17 +813,29 @@ def test_endpoint_electronic_results_are_reused(tmp_path):
         return flat_provider(request)
 
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=0.05,
-        simulation_time=0.1,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "counting-run",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.05,
+            simulation_time=0.1,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "counting-run",
+        ),
     )
     run(config, CallableProvider(counting_provider, capabilities=ProviderCapabilities(nacs=True)))
     assert calls == 3  # initial point plus one endpoint evaluation per step
@@ -687,17 +863,29 @@ def test_centroid_evaluations_reuse_pair_wavefunction_state(tmp_path):
         )
 
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=0.1,
-        simulation_time=0.1,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "tracking",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.1,
+            simulation_time=0.1,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "tracking",
+        ),
     )
     runner = SimulationRunner(
         config,
@@ -721,17 +909,29 @@ def test_centroid_requests_only_the_required_properties(tmp_path):
         return flat_provider(request)
 
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=1.0,
-        simulation_time=1.0,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "selective-centroid",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=1.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "selective-centroid",
+        ),
     )
     runner = SimulationRunner(
         config, CallableProvider(provider, capabilities=ProviderCapabilities(nacs=True))
@@ -754,17 +954,29 @@ def test_run_dataset_exposes_sparse_work_telemetry(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ntelemetry\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=0.05,
-        simulation_time=0.05,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "telemetry-run",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.05,
+            simulation_time=0.05,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "telemetry-run",
+        ),
     )
     result = run(
         config,
@@ -783,20 +995,32 @@ def test_canonical_nuclear_step_selection_and_refinement(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nstep control\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=20.0,
-        coupling_time_step=5.0,
-        minimum_nuclear_time_step=0.625,
-        simulation_time=40.0,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_metric="nac_norm",
-        spawn_threshold=3.0,
-        run_directory=tmp_path / "steps",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=20.0,
+            coupling_time_step=5.0,
+            minimum_nuclear_time_step=0.625,
+            simulation_time=40.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            metric="nac_norm",
+            threshold=3.0,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "steps",
+        ),
     )
     runner = SimulationRunner(
         config, CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True))
@@ -816,7 +1040,7 @@ def test_canonical_nuclear_step_selection_and_refinement(tmp_path):
     assert runner._refined_nuclear_time_step(1.25) == 0.625
     assert runner._refined_nuclear_time_step(0.625) is None
     assert runner._regularization_ladder() == (1.0e-8,)
-    canonical = replace(config, regularization_threshold=1.0e-4)
+    canonical = config.with_changes(spawning={"regularization_threshold": 1.0e-4})
     canonical_runner = SimulationRunner(
         canonical,
         CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True)),
@@ -879,21 +1103,35 @@ def test_endpoint_energy_gradient_rejection_refines_complete_nuclear_interval(tm
         )
 
     config = SimulationConfig(
-        nuclear_substepping="global",  # exercises whole-step refinement
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=20.0,
-        coupling_time_step=5.0,
-        minimum_nuclear_time_step=0.625,
-        simulation_time=20.0,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        energy_tolerance=0.005,
-        run_directory=tmp_path / "continuity-refinement",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            nuclear_substepping="global",  # exercises whole-step refinement
+            time_step=20.0,
+            coupling_time_step=5.0,
+            minimum_nuclear_time_step=0.625,
+            simulation_time=20.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        energy=EnergyConfig(
+            tolerance=0.005,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "continuity-refinement",
+        ),
     )
     result = run(config, CallableProvider(curvature_provider))
     refinements = [
@@ -938,18 +1176,30 @@ def test_spawn_child_backprop_refines_rejected_interval_transactionally(tmp_path
         )
 
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=2.0,
-        coupling_time_step=2.0,
-        minimum_nuclear_time_step=1.0,
-        simulation_time=4.0,
-        electronic_method="custom",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "spawn-backprop-refinement",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=2.0,
+            coupling_time_step=2.0,
+            minimum_nuclear_time_step=1.0,
+            simulation_time=4.0,
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "spawn-backprop-refinement",
+        ),
     )
     runner = SimulationRunner(config, CallableProvider(continuity_provider))
     child = runner.state.trajectories[0].copy_child(0, np.zeros((1, 3)))
@@ -978,18 +1228,30 @@ def test_endpoint_centroid_continuity_rejection_refines_complete_interval(tmp_pa
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ncentroid refinement\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=1,
-        initial_state=0,
-        time_step=2.0,
-        coupling_time_step=2.0,
-        minimum_nuclear_time_step=1.0,
-        simulation_time=2.0,
-        electronic_method="custom",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "centroid-refinement",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=1,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=2.0,
+            coupling_time_step=2.0,
+            minimum_nuclear_time_step=1.0,
+            simulation_time=2.0,
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "centroid-refinement",
+        ),
     )
     runner = SimulationRunner(config, CallableProvider(flat_provider))
     original_build = runner._build_matrices
@@ -1037,17 +1299,29 @@ def test_centroid_nac_parallel_transport_removes_provider_phase_flips(tmp_path):
         )
 
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=1.0,
-        simulation_time=0.0,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        run_directory=tmp_path / "centroid-nac-phase",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=0.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "centroid-nac-phase",
+        ),
     )
     runner = SimulationRunner(
         config,
@@ -1077,18 +1351,30 @@ def test_centroid_nac_phase_tracking_skips_gap_screened_pair(tmp_path):
         )
 
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=1.0,
-        simulation_time=0.0,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        nac_gap_threshold=0.01,
-        run_directory=tmp_path / "screened-centroid-nac",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=0.0,
+            coupling_mode="nac",
+            nac_gap_threshold=0.01,
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "screened-centroid-nac",
+        ),
     )
     runner = SimulationRunner(
         config,
@@ -1106,19 +1392,31 @@ def test_gap_screening_closes_active_spawn_window(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nspawn screen boundary\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=1.0,
-        simulation_time=0.0,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_metric="projected",
-        spawn_threshold=0.01,
-        max_energy_gap=0.01,
-        run_directory=tmp_path / "spawn-screen-boundary",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=0.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            metric="projected",
+            threshold=0.01,
+            max_energy_gap=0.01,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "spawn-screen-boundary",
+        ),
     )
     runner = SimulationRunner(
         config,
@@ -1158,18 +1456,30 @@ def test_deferred_replay_candidate_blocks_duplicate_window(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ndeferred spawn\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=1.0,
-        simulation_time=0.0,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_metric="projected",
-        spawn_threshold=0.01,
-        run_directory=tmp_path / "deferred-spawn",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=0.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            metric="projected",
+            threshold=0.01,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "deferred-spawn",
+        ),
     )
     runner = SimulationRunner(
         config,
@@ -1210,25 +1520,37 @@ def test_replay_history_is_hidden_until_transaction_commit(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=0.05,
-        simulation_time=0.1,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        write_xyz=True,
-        run_directory=tmp_path / "transaction",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.05,
+            simulation_time=0.1,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            xyz=True,
+            run_directory=tmp_path / "transaction",
+        ),
     )
     runner = SimulationRunner(
         config, CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True))
     )
     result = runner.propagate()
     runner.writer.begin_replay("test-window", entry_step=1, frontier_step=2)
-    runner.writer.write_step(result.state, config.num_states, {"quantum_substeps": 8})
+    runner.writer.write_step(result.state, config.electronic.states, {"quantum_substeps": 8})
     assert [step["step"] for step in RunDataset(result.history).steps()] == [0, 1]
     assert sorted(path.name for path in (result.run_directory / "geometries").glob("step-*")) == [
         "step-00000000",
@@ -1259,18 +1581,30 @@ def test_entry_overlap_rejects_back_spawn_without_mutating_parent(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nflat\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=0.05,
-        simulation_time=0.1,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        spawn_overlap_max=0.8,
-        run_directory=tmp_path / "entry-overlap",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=0.05,
+            simulation_time=0.1,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+            overlap_max=0.8,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "entry-overlap",
+        ),
     )
     runner = SimulationRunner(
         config, CallableProvider(flat_provider, capabilities=ProviderCapabilities(nacs=True))
@@ -1311,24 +1645,38 @@ def test_new_basis_functions_are_seeded_from_their_relatives(tmp_path):
     xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
     momenta.write_text("185 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=1.0,
-        simulation_time=12.0,
-        initial_condition="file",
-        momenta=momenta,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=0.03,
-        population_to_spawn=0.05,
-        spawn_cooldown=100.0,
-        spawn_overlap_max=0.99,
-        max_trajectories=2,
-        norm_tolerance=1e-4,
-        run_directory=tmp_path / "seeded",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+            method="file",
+            momenta=momenta,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=12.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=0.03,
+            population=0.05,
+            cooldown=100.0,
+            overlap_max=0.99,
+            max_trajectories=2,
+        ),
+        energy=EnergyConfig(
+            norm_tolerance=1e-4,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "seeded",
+        ),
     )
     log = []
 

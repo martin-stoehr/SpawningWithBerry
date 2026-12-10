@@ -1,12 +1,18 @@
 """Per-TBF adaptive substepping inside batched outer steps."""
 
-from dataclasses import replace
-
 import numpy as np
 import pytest
 
 from aims_berry import CallableProvider, ProviderCapabilities, SimulationConfig
 from aims_berry import backend as B
+from aims_berry.config import (
+    DynamicsConfig,
+    ElectronicConfig,
+    InitialConditionsConfig,
+    OutputConfig,
+    SpawningConfig,
+    SystemConfig,
+)
 from aims_berry.core import TrajectoryBasisFunction
 from aims_berry.electronic.base import (
     ElectronicProperties,
@@ -45,20 +51,32 @@ def _runner(tmp_path, substepping, calls):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\ntoy\nH -1.0 0 0\n")
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=0,
-        time_step=4.0,
-        simulation_time=8.0,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=1e9,
-        minimum_nuclear_time_step=0.25,
-        nuclear_substepping=substepping,
-        write_readable=False,
-        run_directory=tmp_path / substepping,
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=4.0,
+            simulation_time=8.0,
+            coupling_mode="nac",
+            minimum_nuclear_time_step=0.25,
+            nuclear_substepping=substepping,
+        ),
+        spawning=SpawningConfig(
+            threshold=1e9,
+        ),
+        output=OutputConfig(
+            readable=False,
+            run_directory=tmp_path / substepping,
+        ),
     )
     runner = SimulationRunner(
         config,
@@ -124,7 +142,7 @@ def test_substepping_without_failures_matches_global_exactly(tmp_path):
 def test_exhausted_refinement_stops_without_global_retry(tmp_path):
     calls = []
     runner = _runner(tmp_path, "tbf", calls)
-    runner.config = replace(runner.config, minimum_nuclear_time_step=2.0)
+    runner.config = runner.config.with_changes(dynamics={"minimum_nuclear_time_step": 2.0})
     with pytest.raises(ElectronicStructureError, match="continuity failure") as caught:
         runner.propagate()
     assert getattr(caught.value, "refinement_exhausted", False)

@@ -20,6 +20,7 @@ from .base import (
     ElectronicStructureResult,
     ProviderCapabilities,
     WavefunctionState,
+    legacy_provider_options,
     stored_payload,
 )
 
@@ -739,13 +740,30 @@ class PySCFProvider(BaseProvider):
 
 
 def from_config(config) -> PySCFProvider:
+    settings = dict(config.electronic.settings)
+    method = str(config.electronic.method or "sa_casscf")
+    weights = tuple(float(w) for w in settings.pop("state_weights", ()) or ())
+    if method == "sa_casscf" and (
+        settings.get("active_electrons") is None or settings.get("active_orbitals") is None
+    ):
+        raise ElectronicStructureError(
+            "pyscf sa_casscf needs electronic.pyscf.active_electrons and active_orbitals",
+            retryable=False,
+        )
+    if weights and (len(weights) != config.electronic.states or abs(sum(weights) - 1.0) > 1.0e-10):
+        raise ElectronicStructureError(
+            "pyscf state_weights must have one entry per state and sum to one", retryable=False
+        )
+    options = legacy_provider_options(config)
+    for key in ("basis", "scf_method", "active_electrons", "active_orbitals", "state_weights"):
+        options.pop(key, None)
     return PySCFProvider(
-        basis=config.basis,
-        charge=config.charge,
-        spin=config.spin,
-        scf_method=config.scf_method,
-        active_electrons=config.active_electrons,
-        active_orbitals=config.active_orbitals,
-        state_weights=config.state_weights,
-        options=config.provider_option_dict(),
+        basis=str(settings.get("basis", "sto-3g")),
+        charge=config.system.charge,
+        spin=config.system.spin,
+        scf_method=str(settings.get("scf_method", "rhf")),
+        active_electrons=settings.get("active_electrons"),
+        active_orbitals=settings.get("active_orbitals"),
+        state_weights=weights,
+        options=options,
     )

@@ -1,14 +1,21 @@
 """Device placement and cross-device checkpoint restart."""
 
-from dataclasses import replace
-
 import numpy as np
 import pytest
 import torch
 
 from aims_berry import CallableProvider, ProviderCapabilities, SimulationConfig, run
 from aims_berry import backend as B
-from aims_berry.config import ConfigError
+from aims_berry.config import (
+    ConfigError,
+    DynamicsConfig,
+    ElectronicConfig,
+    EnergyConfig,
+    InitialConditionsConfig,
+    OutputConfig,
+    SpawningConfig,
+    SystemConfig,
+)
 from aims_berry.simulation import SimulationRunner, restart_from_checkpoint
 
 
@@ -34,26 +41,40 @@ def _config(tmp_path, device):
     xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
     momenta.write_text("185 0 0\n")
     return SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=1.0,
-        simulation_time=12.0,
-        initial_condition="file",
-        momenta=momenta,
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=0.03,
-        population_to_spawn=0.05,
-        spawn_cooldown=100.0,
-        spawn_overlap_max=0.99,
-        max_trajectories=2,
-        norm_tolerance=1e-4,
-        run_directory=tmp_path / "resumed",
-        device=device,
-        write_readable=False,
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+            method="file",
+            momenta=momenta,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=12.0,
+            coupling_mode="nac",
+            device=device,
+        ),
+        spawning=SpawningConfig(
+            threshold=0.03,
+            population=0.05,
+            cooldown=100.0,
+            overlap_max=0.99,
+            max_trajectories=2,
+        ),
+        energy=EnergyConfig(
+            norm_tolerance=1e-4,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "resumed",
+            readable=False,
+        ),
     )
 
 
@@ -66,7 +87,7 @@ def _provider():
 def test_device_keyword_is_validated(tmp_path):
     with pytest.raises(ConfigError):
         _config(tmp_path, "tpu")
-    assert _config(tmp_path, "cuda:1").device == "cuda:1"
+    assert _config(tmp_path, "cuda:1").dynamics.device == "cuda:1"
 
 
 @pytest.mark.parametrize("first", DEVICES)
@@ -81,11 +102,13 @@ def test_restart_on_another_device_matches_uninterrupted_run(tmp_path, first, se
     runner.close()
 
     resumed = restart_from_checkpoint(
-        config.run_directory / "checkpoint", _provider(), device=second
+        config.output.run_directory / "checkpoint", _provider(), device=second
     )
     assert resumed.state.amplitudes.device.type == second
     assert all(t.positions.device.type == second for t in resumed.state.trajectories)
-    uninterrupted = run(replace(config, run_directory=tmp_path / "uninterrupted"), _provider())
+    uninterrupted = run(
+        config.with_changes(output={"run_directory": tmp_path / "uninterrupted"}), _provider()
+    )
     assert [t.identifier for t in resumed.state.trajectories] == [
         t.identifier for t in uninterrupted.state.trajectories
     ]
@@ -103,7 +126,10 @@ def test_cpu_dynamics_with_gpu_electronic_structure(tmp_path):
     config = _config(tmp_path, "cpu")
     reference = run(config, _provider())
     split = run(
-        replace(config, electronic_device="cuda", run_directory=tmp_path / "split"), _provider()
+        config.with_changes(
+            electronic={"device": "cuda"}, output={"run_directory": tmp_path / "split"}
+        ),
+        _provider(),
     )
     assert split.state.amplitudes.device.type == "cpu"
     assert np.allclose(

@@ -8,7 +8,13 @@ import h5py
 
 from aims_berry import __version__, version_info
 from aims_berry.cli import main
-from aims_berry.config import SimulationConfig
+from aims_berry.config import (
+    DynamicsConfig,
+    ElectronicConfig,
+    OutputConfig,
+    SimulationConfig,
+    SystemConfig,
+)
 from aims_berry.io.storage import HDF5Writer
 
 
@@ -36,11 +42,19 @@ def test_history_records_source_provenance(tmp_path) -> None:
     geometry = tmp_path / "h.xyz"
     geometry.write_text("1\nH\nH 0 0 0\n")
     config = SimulationConfig(
-        provider="callable",
-        geometry=geometry,
-        electronic_method="custom",
-        simulation_time=1.0,
-        run_directory=tmp_path / "run",
+        system=SystemConfig(
+            geometry=geometry,
+        ),
+        electronic=ElectronicConfig(
+            provider="callable",
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            simulation_time=1.0,
+        ),
+        output=OutputConfig(
+            run_directory=tmp_path / "run",
+        ),
     )
     history = tmp_path / "simulation.h5"
 

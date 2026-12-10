@@ -267,6 +267,18 @@ def _rebuild_error(cls, message, state):
     return error
 
 
+def legacy_provider_options(config) -> dict[str, Any]:
+    """The provider's settings with the driver's continuity settings under the names the providers
+    read them by (until the continuity checks run in the driver)."""
+    continuity = config.continuity
+    return {
+        **dict(config.electronic.settings),
+        "ci_root_overlap_min": continuity.ci_root_overlap_min,
+        "energy_gradient_consistency_tolerance": continuity.energy_gradient_tolerance,
+        "continuity_policy": continuity.policy,
+    }
+
+
 def stored_payload(
     states: dict[str, Any], wavefunction: WavefunctionState | None, provider: str
 ) -> dict[str, Any] | None:

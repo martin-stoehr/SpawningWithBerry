@@ -1,13 +1,21 @@
 """Thread-transport ensembles: shared batches, unchanged member trajectories."""
 
 import threading
-from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from aims_berry import CallableProvider, ProviderCapabilities, SimulationConfig, run
 from aims_berry import backend as B
+from aims_berry.config import (
+    DynamicsConfig,
+    ElectronicConfig,
+    EnergyConfig,
+    InitialConditionsConfig,
+    OutputConfig,
+    SpawningConfig,
+    SystemConfig,
+)
 from aims_berry.electronic.base import BaseProvider, ElectronicStructureError
 from aims_berry.ensemble import member_configs, run_ensemble
 
@@ -45,26 +53,40 @@ def _base(tmp_path):
     xyz = tmp_path / "h.xyz"
     xyz.write_text("1\nlocalized coupling\nH -0.6 0 0\n")
     return SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        geometry_units="bohr",
-        num_states=2,
-        initial_state=1,
-        time_step=1.0,
-        simulation_time=12.0,
-        initial_condition="wigner",
-        hessian=_hessian(tmp_path),
-        hessian_units="hartree/bohr^2",
-        electronic_method="custom",
-        coupling_mode="nac",
-        spawn_threshold=0.03,
-        population_to_spawn=0.05,
-        spawn_cooldown=100.0,
-        spawn_overlap_max=0.99,
-        max_trajectories=2,
-        norm_tolerance=1e-4,
-        write_readable=False,
-        run_directory=tmp_path / "ensemble",
+        system=SystemConfig(
+            geometry=xyz,
+            units="bohr",
+        ),
+        initial_conditions=InitialConditionsConfig(
+            state=1,
+            method="wigner",
+            hessian=_hessian(tmp_path),
+            hessian_units="hartree/bohr^2",
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            states=2,
+            method="custom",
+        ),
+        dynamics=DynamicsConfig(
+            time_step=1.0,
+            simulation_time=12.0,
+            coupling_mode="nac",
+        ),
+        spawning=SpawningConfig(
+            threshold=0.03,
+            population=0.05,
+            cooldown=100.0,
+            overlap_max=0.99,
+            max_trajectories=2,
+        ),
+        energy=EnergyConfig(
+            norm_tolerance=1e-4,
+        ),
+        output=OutputConfig(
+            readable=False,
+            run_directory=tmp_path / "ensemble",
+        ),
     )
 
 
@@ -84,9 +106,12 @@ def test_members_share_batches_and_match_solo_runs(tmp_path):
     assert max(ensemble.requests_per_call) >= 3
     for config, result in zip(configs, ensemble.results):
         solo = run(
-            replace(
-                config,
-                run_directory=config.run_directory.with_name("solo-" + config.run_directory.name),
+            config.with_changes(
+                output={
+                    "run_directory": config.output.run_directory.with_name(
+                        "solo-" + config.output.run_directory.name
+                    )
+                }
             ),
             CountingProvider(),
         )
@@ -102,7 +127,9 @@ def test_members_share_batches_and_match_solo_runs(tmp_path):
 
 def test_a_failing_member_does_not_stop_the_others(tmp_path):
     configs = member_configs(_base(tmp_path), seeds=[3, 4])
-    configs[1] = replace(configs[1], geometry=configs[1].geometry)  # same start, distinct seed
+    configs[1] = configs[1].with_changes(
+        system={"geometry": configs[1].system.geometry}
+    )  # same start, distinct seed
     provider = CountingProvider(fail_at=-0.45)
     ensemble = run_ensemble(configs, provider, max_wait=5.0)
     # The toy failure triggers for any member reaching x > -0.45; both are reported, none hangs.
@@ -113,10 +140,12 @@ def test_a_failing_member_does_not_stop_the_others(tmp_path):
 
 
 def test_ensemble_restart_continues_every_member(tmp_path):
-    configs = member_configs(replace(_base(tmp_path), simulation_time=6.0), seeds=[3, 4])
+    configs = member_configs(
+        _base(tmp_path).with_changes(dynamics={"simulation_time": 6.0}), seeds=[3, 4]
+    )
     first = run_ensemble(configs, CountingProvider(), max_wait=5.0)
     assert not first.failed
-    extended = [replace(c, simulation_time=12.0) for c in configs]
+    extended = [c.with_changes(dynamics={"simulation_time": 12.0}) for c in configs]
     resumed = run_ensemble(extended, CountingProvider(), max_wait=5.0, restart=True)
     assert not resumed.failed
     assert all(r.state.quantum_time == pytest.approx(12.0) for r in resumed.results)
@@ -141,7 +170,10 @@ def test_unknown_transport_is_rejected(tmp_path):
 def test_input_file_and_script_interfaces(tmp_path):
     from aims_berry import load_config
     from aims_berry.cli import main
-    from aims_berry.config import ConfigError, parse_seeds
+    from aims_berry.config import (
+        ConfigError,
+        parse_seeds,
+    )
 
     assert parse_seeds("3:6") == (3, 4, 5)
     assert parse_seeds(["1,4", "7:9"]) == (1, 4, 7, 8)
@@ -166,7 +198,7 @@ def test_input_file_and_script_interfaces(tmp_path):
         "ensemble_seeds 5:8\nensemble_transport threads\nensemble_max_wait 2.5\n"
     )
     config = load_config(tmp_path / "aims.in")
-    assert config.ensemble_seeds == (5, 6, 7) and config.ensemble_max_wait == 2.5
+    assert config.ensemble.seeds == (5, 6, 7) and config.ensemble.max_wait == 2.5
     scripted = run_ensemble(tmp_path / "aims.in")  # script interface: path or config
     assert not scripted.failed and len(scripted.results) == 3
     assert {r.run_directory.name for r in scripted.results} == {"seed-5", "seed-6", "seed-7"}
@@ -214,12 +246,14 @@ def test_process_transport_matches_threads_with_bounded_workers(tmp_path):
 
 
 def test_process_transport_restart(tmp_path):
-    configs = member_configs(replace(_base(tmp_path), simulation_time=6.0), seeds=[3, 4, 5])
+    configs = member_configs(
+        _base(tmp_path).with_changes(dynamics={"simulation_time": 6.0}), seeds=[3, 4, 5]
+    )
     first = run_ensemble(
         configs, CountingProvider(), transport="processes", cpu_workers=2, max_wait=5.0
     )
     assert not first.failed, first.results
-    extended = [replace(c, simulation_time=12.0) for c in configs]
+    extended = [c.with_changes(dynamics={"simulation_time": 12.0}) for c in configs]
     resumed = run_ensemble(
         extended,
         CountingProvider(),
@@ -256,6 +290,10 @@ def test_auto_transport_follows_the_electronic_device(tmp_path):
 
     base = _base(tmp_path)
     assert resolve_transport("auto", [base]) == "threads"
-    assert resolve_transport("auto", [replace(base, electronic_device="cuda")]) == "processes"
-    assert resolve_transport("auto", [replace(base, device="cuda")]) == "processes"
-    assert resolve_transport("serial", [replace(base, device="cuda")]) == "serial"
+    assert (
+        resolve_transport("auto", [base.with_changes(electronic={"device": "cuda"})]) == "processes"
+    )
+    assert (
+        resolve_transport("auto", [base.with_changes(dynamics={"device": "cuda"})]) == "processes"
+    )
+    assert resolve_transport("serial", [base.with_changes(dynamics={"device": "cuda"})]) == "serial"

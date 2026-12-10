@@ -8,7 +8,6 @@ function's electronic structure from scratch (no warm start, no tracking, no con
 
 import pickle
 import uuid
-from dataclasses import replace
 
 import pytest
 from test_ensemble_batching import _base, localized_coupling
@@ -85,7 +84,9 @@ def test_members_always_find_their_previous_wavefunction(tmp_path, transport):
 def test_the_store_does_not_grow_with_the_run(tmp_path):
     sizes = []
     for time in (6.0, 24.0):
-        base = replace(_base(tmp_path), simulation_time=time, run_directory=tmp_path / f"t{time:g}")
+        base = _base(tmp_path).with_changes(
+            dynamics={"simulation_time": time}, output={"run_directory": tmp_path / f"t{time:g}"}
+        )
         provider = StoringProvider()
         ensemble = run_ensemble(
             member_configs(base, seeds=[3, 4, 5]),

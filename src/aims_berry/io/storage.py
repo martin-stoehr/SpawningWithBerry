@@ -15,7 +15,7 @@ import torch
 
 from .. import backend as B
 from .._version import __version__, version_info
-from ..config import BOHR_PER_ANGSTROM, SimulationConfig
+from ..config import BOHR_PER_ANGSTROM, SimulationConfig, config_from_dict
 from ..core import SimulationState
 from ..electronic.base import ElectronicStructureProvider
 from ..geometry import read_xyz
@@ -34,9 +34,9 @@ class HDF5Writer:
     ) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.atoms = tuple(atoms or read_xyz(config.geometry, config.geometry_units)[0])
-        self.xyz_root = self.path.parent / "geometries" if config.write_xyz else None
-        self.readable_root = self.path.parent / "readable" if config.write_readable else None
+        self.atoms = tuple(atoms or read_xyz(config.system.geometry, config.system.units)[0])
+        self.xyz_root = self.path.parent / "geometries" if config.output.xyz else None
+        self.readable_root = self.path.parent / "readable" if config.output.readable else None
         mode = "a" if restart else "w"
         self.replay_window: str | None = None
         provenance = version_info()
@@ -417,8 +417,8 @@ def export_xyz_history(
         if "atoms" in handle:
             atoms = tuple(_text(value) for value in handle["atoms"][:])
         else:
-            config = json.loads(handle.attrs["config_json"])
-            atoms = read_xyz(config["geometry"], config.get("geometry_units", "angstrom"))[0]
+            stored = config_from_dict(json.loads(handle.attrs["config_json"]))
+            atoms = read_xyz(stored.system.geometry, stored.system.units)[0]
         steps = handle["steps"]
         committed = int(steps.attrs.get("committed_through", -1))
         names = sorted((name for name in steps if int(name) <= committed), key=int)

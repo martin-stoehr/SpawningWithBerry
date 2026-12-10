@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import os
 import re
@@ -40,42 +39,37 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _provider_options(config, workers: int) -> tuple[tuple[str, object], ...]:
-    options = config.provider_option_dict()
-    options["electronic_workers"] = int(workers)
-    options["max_memory"] = 2500
-    return tuple(options.items())
+def _electronic(config, workers: int) -> dict[str, object]:
+    """The electronic section with this member's PySCF workers and memory."""
+    return {"workers": int(workers), "settings": {**config.electronic.settings, "max_memory": 2500}}
 
 
 def _apply_completion_policies(checkpoint_config, input_config):
     """Apply explicitly mutable run policies when resuming scientific state.
 
     Nuclear/electronic state, RNG, queues, and all numerical controls still come
-    from the checkpoint.  These two policies only decide whether already-recorded
+    from the checkpoint.  These policies only decide whether already-recorded
     diagnostics stop the run or are retained as warnings.
     """
-    options = checkpoint_config.provider_option_dict()
-    input_options = input_config.provider_option_dict()
-    if "continuity_policy" in input_options:
-        options["continuity_policy"] = input_options["continuity_policy"]
-    return dataclasses.replace(
-        checkpoint_config,
-        provider_options=tuple(options.items()),
-        classical_energy_policy=input_config.classical_energy_policy,
-        quantum_energy_policy=input_config.quantum_energy_policy,
+    return checkpoint_config.with_changes(
+        continuity={"policy": input_config.continuity.policy},
+        energy={
+            "classical_policy": input_config.energy.classical_policy,
+            "quantum_policy": input_config.energy.quantum_policy,
+        },
     )
 
 
 def _run_member(args: argparse.Namespace) -> int:
     base = load_config(args.input)
-    ensemble_directory = base.run_directory.with_name(args.ensemble_name)
+    ensemble_directory = base.output.run_directory.with_name(args.ensemble_name)
     member_directory = ensemble_directory / f"seed-{args.member_seed}"
     checkpoint = member_directory / "checkpoint" / "current"
     if (checkpoint / "checkpoint.json").is_file():
         metadata = json.loads((checkpoint / "checkpoint.json").read_text())
         config = config_from_dict(metadata["config"])
         config = _apply_completion_policies(config, base)
-        config = dataclasses.replace(config, run_directory=member_directory)
+        config = config.with_changes(output={"run_directory": member_directory})
         restart = True
     else:
         existing_products = (
@@ -87,34 +81,37 @@ def _run_member(args: argparse.Namespace) -> int:
             raise RuntimeError(
                 f"refusing to overwrite nonempty member without checkpoint: {member_directory}"
             )
-        config = dataclasses.replace(
-            base,
-            random_seed=args.member_seed,
-            run_directory=member_directory,
+        config = base.with_changes(
+            initial_conditions={"seed": args.member_seed},
+            output={"run_directory": member_directory},
         )
         restart = False
-    config = dataclasses.replace(
-        config,
-        provider_options=_provider_options(config, args.member_workers),
-        time_step=config.time_step if args.time_step is None else args.time_step,
-        pair_overlap_threshold=(
-            config.pair_overlap_threshold
-            if args.pair_overlap_threshold is None
-            else args.pair_overlap_threshold
-        ),
-        simulation_time=(
-            config.simulation_time if args.simulation_time is None else args.simulation_time
-        ),
+    dynamics = config.dynamics
+    config = config.with_changes(
+        electronic=_electronic(config, args.member_workers),
+        dynamics={
+            "time_step": dynamics.time_step if args.time_step is None else args.time_step,
+            "simulation_time": (
+                dynamics.simulation_time if args.simulation_time is None else args.simulation_time
+            ),
+        },
+        spawning={
+            "pair_overlap_threshold": (
+                config.spawning.pair_overlap_threshold
+                if args.pair_overlap_threshold is None
+                else args.pair_overlap_threshold
+            )
+        },
     )
     print(
         f"starting seed {args.member_seed}: {member_directory} workers={args.member_workers}",
         flush=True,
     )
     result = run(config, restart=restart)
-    if result.state.quantum_time < config.simulation_time - 1.0e-10:
+    if result.state.quantum_time < config.dynamics.simulation_time - 1.0e-10:
         raise RuntimeError(
             f"seed {args.member_seed} stopped at "
-            f"{result.state.quantum_time}/{config.simulation_time} au"
+            f"{result.state.quantum_time}/{config.dynamics.simulation_time} au"
         )
     print(f"completed seed {args.member_seed}: {result.history}", flush=True)
     return 0
@@ -207,7 +204,7 @@ def _run_batch(
     prior_failures: list[dict] | None = None,
 ) -> tuple[list[float], list[dict]]:
     base = load_config(args.input)
-    ensemble_directory = base.run_directory.with_name(args.ensemble_name)
+    ensemble_directory = base.output.run_directory.with_name(args.ensemble_name)
     ensemble_directory.mkdir(parents=True, exist_ok=True)
     processes: dict[int, tuple[subprocess.Popen, object]] = {}
     launched: dict[int, float] = {}
@@ -320,7 +317,7 @@ def _run_batch(
             if rates:
                 projected = (
                     max(rates)
-                    * base.simulation_time
+                    * base.dynamics.simulation_time
                     * args.production_count
                     / args.parallel_members
                     / 3600.0
@@ -380,7 +377,7 @@ def main() -> int:
         extrapolated = (
             max(durations)
             / args.simulation_time
-            * base.simulation_time
+            * base.dynamics.simulation_time
             * args.production_count
             / args.parallel_members
             / 3600.0
@@ -393,7 +390,7 @@ def main() -> int:
             )
     if failures:
         base = load_config(args.input)
-        ensemble_directory = base.run_directory.with_name(args.ensemble_name)
+        ensemble_directory = base.output.run_directory.with_name(args.ensemble_name)
         _write_status(
             ensemble_directory / "ensemble-failures.json",
             {

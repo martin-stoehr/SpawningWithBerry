@@ -303,9 +303,12 @@ def member_configs(
     base: SimulationConfig, seeds: Sequence[int], root: str | Path | None = None
 ) -> list[SimulationConfig]:
     """One config per initial-condition seed, each in ``root/seed-<seed>``."""
-    root = Path(root) if root is not None else base.run_directory
+    root = Path(root) if root is not None else base.output.run_directory
     return [
-        dataclasses.replace(base, random_seed=int(seed), run_directory=root / f"seed-{int(seed)}")
+        base.with_changes(
+            initial_conditions={"seed": int(seed)},
+            output={"run_directory": root / f"seed-{int(seed)}"},
+        )
         for seed in seeds
     ]
 
@@ -320,11 +323,11 @@ def resolve_transport(transport: str, configs: Sequence[SimulationConfig]) -> st
 
 
 def ensemble_from_config(config: SimulationConfig) -> list[SimulationConfig]:
-    """Member configs of an input with ``ensemble_seeds`` (members are plain runs)."""
-    if not config.ensemble_seeds:
-        raise ValueError("the input defines no ensemble_seeds")
-    single = dataclasses.replace(config, ensemble_seeds=())
-    return member_configs(single, config.ensemble_seeds)
+    """Member configs of an input with ``ensemble.seeds`` (members are plain runs)."""
+    if not config.ensemble.seeds:
+        raise ValueError("the input defines no ensemble.seeds")
+    single = config.with_changes(ensemble={"seeds": ()})
+    return member_configs(single, config.ensemble.seeds)
 
 
 def run_ensemble(
@@ -357,7 +360,7 @@ def run_ensemble(
     and does not stop the others.
 
     ``configs`` may also be one config (or the path of an input file) with
-    ``ensemble_seeds``; ``transport`` and ``max_wait`` then default to its
+    ``ensemble.seeds``; ``transport`` and ``max_wait`` then default to its
     ``ensemble_transport`` and ``ensemble_max_wait``.
     """
     from .config import load_config
@@ -368,11 +371,11 @@ def run_ensemble(
     if isinstance(configs, SimulationConfig):
         template = configs
         configs = ensemble_from_config(template)
-        transport = transport or template.ensemble_transport
-        max_wait = max_wait if max_wait is not None else template.ensemble_max_wait
-        cpu_workers = cpu_workers or template.ensemble_cpu_workers
-        member_threads = member_threads or template.ensemble_member_threads
-        server_threads = server_threads or template.ensemble_server_threads
+        transport = transport or template.ensemble.transport
+        max_wait = max_wait if max_wait is not None else template.ensemble.max_wait
+        cpu_workers = cpu_workers or template.ensemble.cpu_workers
+        member_threads = member_threads or template.ensemble.member_threads
+        server_threads = server_threads or template.ensemble.server_threads
     configs = list(configs)
     transport = resolve_transport(transport or "auto", configs)
     max_wait = 1.0 if max_wait is None else max_wait
@@ -382,14 +385,14 @@ def run_ensemble(
         )
     if not configs:
         raise ValueError("an ensemble needs at least one member")
-    devices = {config.device for config in configs}
+    devices = {config.dynamics.device for config in configs}
     if len(devices) != 1:
         raise ValueError(f"ensemble members must share one device, got {sorted(devices)}")
-    directories = [config.run_directory.resolve() for config in configs]
+    directories = [config.output.run_directory.resolve() for config in configs]
     if len(set(directories)) != len(directories):
         raise ValueError("ensemble members need distinct run directories")
     for config in configs:
-        if int(config.provider_option_dict().get("electronic_workers", 1)) > 1:
+        if config.electronic.workers > 1:
             raise ValueError("electronic_workers > 1 is not supported inside a batched ensemble")
     if provider is None:
         provider = (provider_factory or _provider_from_config)(configs[0])
@@ -761,7 +764,7 @@ def _run_processes(
     device = torch.device(devices.pop())
     if device.type == "cuda" and device.index is None:
         device = torch.device("cuda", torch.cuda.current_device())
-    member_device = torch.device(configs[0].device)
+    member_device = torch.device(configs[0].dynamics.device)
     if member_device.type == "cuda":
         import warnings
 

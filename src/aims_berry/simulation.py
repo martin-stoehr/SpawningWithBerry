@@ -337,27 +337,27 @@ class ReplayWindow:
 
 
 def _provider_from_config(config: SimulationConfig) -> ElectronicStructureProvider:
-    if config.provider == "pyscf":
+    if config.electronic.provider == "pyscf":
         from .electronic.pyscf import from_config
 
         return from_config(config)
-    if config.provider == "seqm":
+    if config.electronic.provider == "seqm":
         from .electronic.seqm import from_config as seqm_from_config
 
         return seqm_from_config(config)
-    if config.provider in {"berry", "berry_2d"}:
+    if config.electronic.provider in {"berry", "berry_2d"}:
         from .models import BerryModel2DParallelTransport
 
-        options = config.provider_option_dict()
+        options = config.electronic.settings
         return BerryModel2DParallelTransport(
             energy=float(options.get("energy", 0.02)),
             sharpness=float(options.get("sharpness", 3.0)),
             phase_gradient=float(options.get("phase_gradient", 5.0)),
         )
-    if config.provider in {"python", "custom"}:
-        factory_path = config.provider_option_dict().get("factory")
+    if config.electronic.provider in {"python", "custom"}:
+        factory_path = config.electronic.settings.get("factory")
         if not isinstance(factory_path, str) or ":" not in factory_path:
-            raise ValueError("custom provider requires `provider_option factory module:object`")
+            raise ValueError("a custom provider requires electronic.custom.factory (module:object)")
         module_name, object_name = factory_path.split(":", 1)
         try:
             module = importlib.import_module(module_name)
@@ -378,7 +378,7 @@ def _provider_from_config(config: SimulationConfig) -> ElectronicStructureProvid
             spec.loader.exec_module(module)
         factory = getattr(module, object_name)
         return factory(config)
-    raise ValueError(f"unknown provider {config.provider!r}")
+    raise ValueError(f"unknown provider {config.electronic.provider!r}")
 
 
 class SimulationRunner:
@@ -392,21 +392,21 @@ class SimulationRunner:
         self.config = config
         self.provider = provider
         self.is_restart = restart
-        self.device = B.set_device(config.device)
+        self.device = B.set_device(config.dynamics.device)
         self.electronic_device = torch.device(config.provider_device)
         if self.electronic_device.type == "cuda" and self.electronic_device.index is None:
             self.electronic_device = torch.device("cuda", torch.cuda.current_device())
-        self.atoms, initial_positions = read_xyz(config.geometry, config.geometry_units)
+        self.atoms, initial_positions = read_xyz(config.system.geometry, config.system.units)
         self.atomic_numbers = atomic_numbers(self.atoms)
         masses, widths = masses_and_widths(
-            self.atoms, config.gaussian_widths, config.nuclear_masses
+            self.atoms, config.dynamics.gaussian_widths, config.system.masses
         )
         self.masses = masses.reshape(initial_positions.shape)
         self.widths = widths.reshape(initial_positions.shape)
-        self.rng = np.random.default_rng(config.random_seed)
+        self.rng = np.random.default_rng(config.initial_conditions.seed)
         self.queue = TaskQueue()
         self.executor = SerialExecutor()
-        self.monitor = SpawnMonitor(config.spawn_threshold)
+        self.monitor = SpawnMonitor(config.spawning.threshold)
         self.gauge_tracker = GaugeTracker()
         self.centroid_cache: dict[bytes, ElectronicStructureResult] = {}
         self.centroid_previous: dict[str, WavefunctionState] = {}
@@ -447,36 +447,36 @@ class SimulationRunner:
         self.quantum_energy_reference: float | None = None
         self.quantum_norm_reference: float | None = None
         self.quantum_energy_gate_active = False
-        requested_workers = max(1, int(config.provider_option_dict().get("electronic_workers", 1)))
+        requested_workers = config.electronic.workers
         self.electronic_workers = (
             requested_workers
-            if config.provider == "pyscf" and self._coupling_mode() == "nac"
+            if config.electronic.provider == "pyscf" and self._coupling_mode() == "nac"
             else 1
         )
-        self.run_directory = config.run_directory
+        self.run_directory = config.output.run_directory
         self.run_directory.mkdir(parents=True, exist_ok=True)
         self.task_journal = self.run_directory / "task-journal.jsonl"
         self.checkpoints = CheckpointManager(
-            self.run_directory / "checkpoint", config.checkpoint_keep
+            self.run_directory / "checkpoint", config.output.checkpoint_keep
         )
         if restart:
             self.state = self._restore_state()
         else:
             momenta = np.zeros_like(initial_positions)
             initial_event = None
-            if config.initial_condition == "wigner":
+            if config.initial_conditions.method == "wigner":
                 initial_positions, momenta, initial_event = self._wigner_initial_condition(
                     initial_positions, masses
                 )
-            elif config.momenta is not None:
-                momenta = read_momenta(config.momenta, len(self.atoms))
+            elif config.initial_conditions.momenta is not None:
+                momenta = read_momenta(config.initial_conditions.momenta, len(self.atoms))
             trajectory = TrajectoryBasisFunction(
                 positions=initial_positions,
                 momenta=momenta,
                 widths=self.widths,
                 masses=self.masses,
-                state=config.initial_state,
-                identifier=f"tbf-{config.random_seed:016x}-0000",
+                state=config.initial_conditions.state,
+                identifier=f"tbf-{config.initial_conditions.seed:016x}-0000",
             )
             self.state = SimulationState(
                 [trajectory], torch.ones(1, dtype=B.COMPLEX, device=self.device)
@@ -504,27 +504,31 @@ class SimulationRunner:
     ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
         """Projected Wigner sample around ``reference``, checked for implausible bond distortions."""
         config = self.config
-        hessian_source: dict[str, Any] = {"hessian": str(config.hessian)}
-        if config.hessian == HESSIAN_FROM_PROVIDER:
+        hessian_source: dict[str, Any] = {"hessian": str(config.initial_conditions.hessian)}
+        if config.initial_conditions.hessian == HESSIAN_FROM_PROVIDER:
             hessian, hessian_source = self._provider_hessian(reference)
         else:
-            hessian = read_hessian(config.hessian, config.hessian_units, len(self.atoms))
-            hessian_source["hessian_units"] = config.hessian_units
+            hessian = read_hessian(
+                config.initial_conditions.hessian,
+                config.initial_conditions.hessian_units,
+                len(self.atoms),
+            )
+            hessian_source["hessian_units"] = config.initial_conditions.hessian_units
         sample = sample_wigner(
             reference,
             masses,
             hessian,
             self.rng,
-            config.temperature,
-            min_wavenumber=config.wigner_min_wavenumber,
+            config.initial_conditions.temperature,
+            min_wavenumber=config.initial_conditions.min_wavenumber,
         )
         worst = largest_bond_strain(self.atoms, reference, sample.positions)
         event: dict[str, Any] = {
             "kind": "initial_condition",
             "time": 0.0,
             "method": "wigner",
-            "temperature": config.temperature,
-            "min_wavenumber": config.wigner_min_wavenumber,
+            "temperature": config.initial_conditions.temperature,
+            "min_wavenumber": config.initial_conditions.min_wavenumber,
             "sampled_modes": int(sample.wavenumbers.size),
             "lowest_wavenumbers": [round(float(w), 2) for w in sample.wavenumbers[:5]],
             "excluded_wavenumbers": [round(float(w), 2) for w in sample.excluded_wavenumbers],
@@ -539,10 +543,10 @@ class SimulationRunner:
                 "sampled_angstrom": round(worst.length, 4),
                 "strain": round(worst.strain, 4),
             }
-            limit = config.max_initial_bond_strain
+            limit = config.initial_conditions.max_bond_strain
             if limit is not None and worst.strain > limit:
                 raise InitialConditionError(
-                    f"Wigner initial condition (random_seed {config.random_seed}) changes the "
+                    f"Wigner initial condition (random_seed {config.initial_conditions.seed}) changes the "
                     f"{self.atoms[i]}{i}-{self.atoms[j]}{j} bond from {worst.reference_length:.3f} to "
                     f"{worst.length:.3f} A ({100 * worst.strain:.0f} %, max_initial_bond_strain "
                     f"{limit:g}). Check the Hessian (units, atom order, reference geometry) and the "
@@ -563,14 +567,14 @@ class SimulationRunner:
         """
         if not self.provider.capabilities.hessian:
             raise ConfigError(
-                f"provider {self.config.provider!r} cannot provide Hessians; give `hessian FILE` "
+                f"provider {self.config.electronic.provider!r} cannot provide Hessians; give `hessian FILE` "
                 "with `hessian_units`"
             )
         request = ElectronicStructureRequest(
             atoms=self.atoms,
             atomic_numbers=self.atomic_numbers,
             geometry=B.real(reference, device=self.electronic_device),
-            states=tuple(range(self.config.num_states)),
+            states=tuple(range(self.config.electronic.states)),
             properties=frozenset(
                 {
                     ElectronicProperties.ENERGIES,
@@ -609,13 +613,21 @@ class SimulationRunner:
         if not self.provider.capabilities.energies or not self.provider.capabilities.gradients:
             raise ProviderCapabilityError("dynamics requires energies and gradients")
         mode = self._coupling_mode()
-        if self.config.num_states > 1 and mode == "nac" and not self.provider.capabilities.nacs:
+        if (
+            self.config.electronic.states > 1
+            and mode == "nac"
+            and not self.provider.capabilities.nacs
+        ):
             raise ProviderCapabilityError("NAC coupling requested but unavailable")
-        if self.config.num_states > 1 and mode == "npi" and not self.provider.capabilities.npi_tdc:
+        if (
+            self.config.electronic.states > 1
+            and mode == "npi"
+            and not self.provider.capabilities.npi_tdc
+        ):
             raise ProviderCapabilityError(
                 "NPI coupling requested but provider overlaps are not certified"
             )
-        if self.config.spawn_strategy == "coupling_optimized":
+        if self.config.spawning.strategy == "coupling_optimized":
             try:
                 import cma  # noqa: F401
             except ImportError as exc:
@@ -629,8 +641,8 @@ class SimulationRunner:
             self.electronic_pool = None
 
     def _coupling_mode(self) -> str:
-        if self.config.coupling_mode != "auto":
-            return self.config.coupling_mode
+        if self.config.dynamics.coupling_mode != "auto":
+            return self.config.dynamics.coupling_mode
         return "npi" if self.provider.capabilities.npi_tdc else "nac"
 
     def _request(
@@ -648,7 +660,7 @@ class SimulationRunner:
         properties = {ElectronicProperties.ENERGIES}
         if gradients:
             properties.add(ElectronicProperties.GRADIENTS)
-        if self.config.num_states > 1:
+        if self.config.electronic.states > 1:
             if self._coupling_mode() == "npi":
                 properties.add(ElectronicProperties.STATE_OVERLAPS)
             elif nac_pairs is None or len(nac_pairs) > 0:
@@ -657,7 +669,7 @@ class SimulationRunner:
             atoms=self.atoms,
             atomic_numbers=self.atomic_numbers,
             geometry=B.real(geometry, device=self.device),
-            states=tuple(range(self.config.num_states)),
+            states=tuple(range(self.config.electronic.states)),
             properties=frozenset(properties),
             active_state=active_state,
             time=time,
@@ -666,7 +678,7 @@ class SimulationRunner:
                 (active_state,) if gradients and gradient_states is None else gradient_states
             ),
             nac_pairs=nac_pairs,
-            nac_gap_threshold=self.config.nac_gap_threshold,
+            nac_gap_threshold=self.config.dynamics.nac_gap_threshold,
             # A seed only stands in for a missing history.
             seed=seed if previous is None else None,
         )
@@ -743,7 +755,7 @@ class SimulationRunner:
             retry: list[int] = []
             for index, output in zip(pending, outputs):
                 if isinstance(output, ElectronicStructureError):
-                    if output.retryable and attempt < self.config.electronic_retries:
+                    if output.retryable and attempt < self.config.dynamics.electronic_retries:
                         retry.append(index)
                         continue
                     if tolerate is not None and tolerate(output):
@@ -888,7 +900,7 @@ class SimulationRunner:
     def _trajectory_nac_pairs(self, state: int) -> tuple[tuple[int, int], ...]:
         return tuple(
             (min(state, target), max(state, target))
-            for target in range(self.config.num_states)
+            for target in range(self.config.electronic.states)
             if target != state
         )
 
@@ -985,7 +997,7 @@ class SimulationRunner:
             result.metadata["centroid_nac_parallel_transport_phase"] = phase
 
     def _build_matrices(self, dt: float | None = None) -> MatrixSet:
-        dt = self.config.time_step if dt is None else float(dt)
+        dt = self.config.dynamics.time_step if dt is None else float(dt)
         velocities = [
             trajectory.momenta / trajectory.masses for trajectory in self.state.trajectories
         ]
@@ -996,12 +1008,14 @@ class SimulationRunner:
         assembler = (
             BerryExactHamiltonian(self.provider)
             if self.provider.__class__.__name__ == "BerryModel2DParallelTransport"
-            else SaddlePointHamiltonian(self._coupling_mode(), self.config.pair_overlap_threshold)
+            else SaddlePointHamiltonian(
+                self._coupling_mode(), self.config.spawning.pair_overlap_threshold
+            )
         )
         trajectories = self.state.trajectories
         total_pairs = len(trajectories) * (len(trajectories) - 1) // 2
         pairs, _nuclear = SaddlePointHamiltonian.active_pairs(
-            trajectories, self.config.pair_overlap_threshold
+            trajectories, self.config.spawning.pair_overlap_threshold
         )
         active_pairs = sum(1 for i, j in pairs if i != j)
         evaluator = self._evaluate_centroid
@@ -1039,7 +1053,7 @@ class SimulationRunner:
             "total_tbf_pairs": total_pairs,
             "active_tbf_pairs": active_pairs,
             "screened_tbf_pairs": total_pairs - active_pairs,
-            "pair_overlap_threshold": self.config.pair_overlap_threshold,
+            "pair_overlap_threshold": self.config.spawning.pair_overlap_threshold,
         }
         return matrices
 
@@ -1048,11 +1062,13 @@ class SimulationRunner:
             electronic = trajectory.electronic
             if electronic is None:
                 continue
-            for target in range(self.config.num_states):
+            for target in range(self.config.electronic.states):
                 if target == trajectory.state:
                     continue
                 gap = abs(electronic.energies[target] - electronic.energies[trajectory.state])
-                if gap > min(self.config.max_energy_gap, self.config.nac_gap_threshold):
+                if gap > min(
+                    self.config.spawning.max_energy_gap, self.config.dynamics.nac_gap_threshold
+                ):
                     continue
                 if self._coupling_mode() == "npi":
                     if electronic.state_overlaps is None:
@@ -1068,10 +1084,10 @@ class SimulationRunner:
                     nac = electronic.nac_between(trajectory.state, target)
                     coupling = (
                         nac_norm(nac)
-                        if self.config.spawn_metric == "nac_norm"
+                        if self.config.spawning.metric == "nac_norm"
                         else projected_coupling(trajectory, nac)
                     )
-                if coupling >= self.config.spawn_threshold:
+                if coupling >= self.config.spawning.threshold:
                     return True
         return False
 
@@ -1081,11 +1097,11 @@ class SimulationRunner:
         interval = float(
             electronic.metadata.get(
                 "overlap_time_step",
-                self.config.coupling_time_step or self.config.time_step,
+                self.config.dynamics.coupling_time_step or self.config.dynamics.time_step,
             )
         )
         if interval <= 0.0:
-            interval = self.config.coupling_time_step or self.config.time_step
+            interval = self.config.dynamics.coupling_time_step or self.config.dynamics.time_step
         return npi_time_derivative(electronic.state_overlaps, interval)
 
     @staticmethod
@@ -1095,17 +1111,17 @@ class SimulationRunner:
     def _nuclear_time_step(self, target_time: float) -> float:
         key = self._time_key(self.state.quantum_time)
         forced = self.forced_nuclear_time_steps.get(key)
-        coupling_dt = self.config.coupling_time_step or self.config.time_step
+        coupling_dt = self.config.dynamics.coupling_time_step or self.config.dynamics.time_step
         selected = forced or (
-            coupling_dt if self._coupling_region_active() else self.config.time_step
+            coupling_dt if self._coupling_region_active() else self.config.dynamics.time_step
         )
         return min(float(selected), target_time - self.state.quantum_time)
 
     def _refined_nuclear_time_step(self, current: float) -> float | None:
         floor = (
-            self.config.minimum_nuclear_time_step
-            if self.config.minimum_nuclear_time_step is not None
-            else self.config.time_step / 32.0
+            self.config.dynamics.minimum_nuclear_time_step
+            if self.config.dynamics.minimum_nuclear_time_step is not None
+            else self.config.dynamics.time_step / 32.0
         )
         candidate = max(0.5 * current, floor)
         return None if candidate >= current - 1.0e-15 else candidate
@@ -1122,7 +1138,7 @@ class SimulationRunner:
 
     def _regularization_ladder(self) -> tuple[float, ...]:
         """Return deterministic overlap cutoffs, starting with the configured value."""
-        configured = float(self.config.regularization_threshold)
+        configured = float(self.config.spawning.regularization_threshold)
         canonical = (1.0e-4, 1.0e-5, 1.0e-6, 1.0e-8)
         if abs(configured - canonical[0]) <= 1.0e-16:
             return canonical
@@ -1168,23 +1184,23 @@ class SimulationRunner:
 
     def _check_classical_energies(self) -> None:
         tolerance = (
-            self.config.energy_tolerance
-            if self.config.classical_energy_tolerance is None
-            else self.config.classical_energy_tolerance
+            self.config.energy.tolerance
+            if self.config.energy.classical_tolerance is None
+            else self.config.energy.classical_tolerance
         )
         for trajectory in self.state.trajectories:
             kinetic, potential, energy = self._trajectory_energy_components(trajectory)
             reference = self.classical_energy_references.setdefault(trajectory.identifier, energy)
-            comparison_limit = tolerance + self.config.classical_energy_numerical_margin
+            comparison_limit = tolerance + self.config.energy.classical_numerical_margin
             if abs(energy - reference) > comparison_limit:
-                if self.config.classical_energy_policy == "error":
+                if self.config.energy.classical_policy == "error":
                     raise RuntimeError(
                         "classical energy violation: "
                         f"trajectory={trajectory.label}, reference={reference}, "
                         f"kinetic={kinetic}, potential={potential}, "
                         f"current={energy}, drift={energy - reference}, "
                         f"tolerance={tolerance}, "
-                        f"numerical_margin={self.config.classical_energy_numerical_margin}"
+                        f"numerical_margin={self.config.energy.classical_numerical_margin}"
                     )
                 if not self.classical_energy_gate_active.get(trajectory.identifier, False):
                     self.state.events.append(
@@ -1199,7 +1215,7 @@ class SimulationRunner:
                             "current": energy,
                             "drift": energy - reference,
                             "tolerance": tolerance,
-                            "policy": self.config.classical_energy_policy,
+                            "policy": self.config.energy.classical_policy,
                         }
                     )
                 self.classical_energy_gate_active[trajectory.identifier] = True
@@ -1226,8 +1242,8 @@ class SimulationRunner:
             self.quantum_energy_reference = energy
         else:
             drift = energy - self.quantum_energy_reference
-            exceeded = abs(drift) > self.config.energy_tolerance
-            if exceeded and self.config.quantum_energy_policy == "error":
+            exceeded = abs(drift) > self.config.energy.tolerance
+            if exceeded and self.config.energy.quantum_policy == "error":
                 raise RuntimeError(
                     "quantum energy violation: "
                     f"reference={self.quantum_energy_reference}, current={energy}, "
@@ -1241,8 +1257,8 @@ class SimulationRunner:
                         "reference": self.quantum_energy_reference,
                         "current": energy,
                         "drift": drift,
-                        "tolerance": self.config.energy_tolerance,
-                        "policy": self.config.quantum_energy_policy,
+                        "tolerance": self.config.energy.tolerance,
+                        "policy": self.config.energy.quantum_policy,
                     }
                 )
             self.quantum_energy_gate_active = exceeded
@@ -1251,7 +1267,7 @@ class SimulationRunner:
     def _lagrangian_phase_rates(
         self, trajectories: list[TrajectoryBasisFunction]
     ) -> list[float] | None:
-        if self.config.tbf_phase != "lagrangian":
+        if self.config.dynamics.tbf_phase != "lagrangian":
             return None
         return [
             trajectory.lagrangian_phase_rate(trajectory.electronic.energies[trajectory.state])
@@ -1281,7 +1297,7 @@ class SimulationRunner:
         )
 
     def _cayley_energy_reference(self) -> str:
-        return "effective" if self.config.tbf_phase == "lagrangian" else "hamiltonian"
+        return "effective" if self.config.dynamics.tbf_phase == "lagrangian" else "hamiltonian"
 
     def _uses_boris(self) -> bool:
         return all(
@@ -1299,9 +1315,9 @@ class SimulationRunner:
         exactly :func:`velocity_verlet`; an endpoint failure aborts the whole
         batch before any TBF is modified.
         """
-        dt = self.config.time_step if dt is None else float(dt)
+        dt = self.config.dynamics.time_step if dt is None else float(dt)
         trajectories = [self.state.trajectories[index] for index in indices]
-        if self.config.nuclear_substepping == "tbf" and dt > 0 and not self._uses_boris():
+        if self.config.dynamics.nuclear_substepping == "tbf" and dt > 0 and not self._uses_boris():
             self._propagate_with_tbf_substeps(trajectories, dt)
             return
         if self._uses_boris():
@@ -1360,21 +1376,21 @@ class SimulationRunner:
         authoritative events at the outer step; this only decides refinement.
         """
         if not (
-            self.config.adaptive_classical_timestep
-            and self.config.classical_energy_policy == "error"
+            self.config.dynamics.adaptive_classical_timestep
+            and self.config.energy.classical_policy == "error"
         ):
             return None
         reference = self.classical_energy_references.get(trajectory.identifier)
         if reference is None:
             return None
         tolerance = (
-            self.config.energy_tolerance
-            if self.config.classical_energy_tolerance is None
-            else self.config.classical_energy_tolerance
+            self.config.energy.tolerance
+            if self.config.energy.classical_tolerance is None
+            else self.config.energy.classical_tolerance
         )
         kinetic = float(torch.sum(momenta**2 / (2.0 * trajectory.masses)))
         energy = kinetic + float(result.energies[trajectory.state])
-        if abs(energy - reference) > tolerance + self.config.classical_energy_numerical_margin:
+        if abs(energy - reference) > tolerance + self.config.energy.classical_numerical_margin:
             return (
                 "classical energy violation: "
                 f"trajectory={trajectory.label}, reference={reference}, current={energy}, "
@@ -1456,7 +1472,7 @@ class SimulationRunner:
                     trajectory.lagrangian_phase_rate(
                         trajectory.electronic.energies[trajectory.state]
                     )
-                    if self.config.tbf_phase == "lagrangian"
+                    if self.config.dynamics.tbf_phase == "lagrangian"
                     else None
                 )
                 trajectory.positions = positions
@@ -1490,7 +1506,7 @@ class SimulationRunner:
         before = metric_norm(self.state.amplitudes, start_matrices.overlap)
         if self.quantum_norm_reference is None:
             self.quantum_norm_reference = before
-        if self.config.quantum_integrator == "cayley":
+        if self.config.dynamics.quantum_integrator == "cayley":
             rejected_thresholds = []
             failure: QuantumPropagationError | None = None
             for regularization in self._regularization_ladder():
@@ -1501,9 +1517,9 @@ class SimulationRunner:
                         end_matrices,
                         dt,
                         threshold=regularization,
-                        convergence_tolerance=self.config.norm_tolerance,
-                        norm_tolerance=min(self.config.norm_tolerance, 1.0e-10),
-                        min_time_step=self.config.min_time_step,
+                        convergence_tolerance=self.config.energy.norm_tolerance,
+                        norm_tolerance=min(self.config.energy.norm_tolerance, 1.0e-10),
+                        min_time_step=self.config.dynamics.min_time_step,
                         energy_reference=self._cayley_energy_reference(),
                         phases=phases,
                     )
@@ -1543,13 +1559,13 @@ class SimulationRunner:
                 self.state.amplitudes,
                 start_matrices,
                 dt,
-                self.config.regularization_threshold,
+                self.config.spawning.regularization_threshold,
                 end_matrices,
                 energy_reference=self._cayley_energy_reference(),
                 phases=phases,
             )
             after = metric_norm(propagated, end_matrices.overlap)
-            if abs(after - before) > min(self.config.norm_tolerance, 1.0e-10):
+            if abs(after - before) > min(self.config.energy.norm_tolerance, 1.0e-10):
                 raise RuntimeError(f"quantum norm violation: before={before}, after={after}")
             # Preserve the accepted raw solution.  The norm gate above
             # detects drift; rescaling here would conceal it.
@@ -1563,12 +1579,14 @@ class SimulationRunner:
                 "quantum_converged": 1,
             }
         self.state.matrices = end_matrices
-        population_sum = float(torch.sum(self.state.populations(num_states=self.config.num_states)))
+        population_sum = float(
+            torch.sum(self.state.populations(num_states=self.config.electronic.states))
+        )
         endpoint_norm = metric_norm(self.state.amplitudes, end_matrices.overlap)
         # The adaptive step still targets a 1e-10 local metric defect.
         # Accumulated roundoff is monitored separately so a harmless
         # long-time O(1e-10) drift does not terminate production.
-        absolute_norm_tolerance = self.config.cumulative_norm_tolerance
+        absolute_norm_tolerance = self.config.energy.cumulative_norm_tolerance
         if abs(endpoint_norm - self.quantum_norm_reference) > absolute_norm_tolerance:
             raise RuntimeError(
                 "cumulative quantum norm violation: "
@@ -1644,8 +1662,8 @@ class SimulationRunner:
 
     def _observe_spawning(self) -> list[SpawnCandidate]:
         if (
-            self.config.num_states < 2
-            or len(self.state.trajectories) >= self.config.max_trajectories
+            self.config.electronic.states < 2
+            or len(self.state.trajectories) >= self.config.spawning.max_trajectories
         ):
             return []
         contributions = trajectory_populations(self.state)
@@ -1653,7 +1671,7 @@ class SimulationRunner:
         for index, trajectory in enumerate(self.state.trajectories):
             if trajectory.electronic is None:
                 continue
-            for target in range(self.config.num_states):
+            for target in range(self.config.electronic.states):
                 if target == trajectory.state:
                     continue
                 key = (trajectory.identifier, target)
@@ -1674,12 +1692,12 @@ class SimulationRunner:
                     if key != self.active_spawn_snapshot.key:
                         continue
                 else:
-                    if contributions[index] < self.config.population_to_spawn:
+                    if contributions[index] < self.config.spawning.population:
                         completed = self.monitor.close(key)
                         if completed is not None:
                             emitted.append(completed)
                         continue
-                    if trajectory.time - trajectory.last_spawn_time < self.config.spawn_cooldown:
+                    if trajectory.time - trajectory.last_spawn_time < self.config.spawning.cooldown:
                         completed = self.monitor.close(key)
                         if completed is not None:
                             emitted.append(completed)
@@ -1688,7 +1706,7 @@ class SimulationRunner:
                     trajectory.electronic.energies[target]
                     - trajectory.electronic.energies[trajectory.state]
                 )
-                if gap > self.config.max_energy_gap:
+                if gap > self.config.spawning.max_energy_gap:
                     completed = self.monitor.close(key)
                     if completed is not None:
                         emitted.append(completed)
@@ -1714,7 +1732,7 @@ class SimulationRunner:
                     nac = trajectory.electronic.nac_between(trajectory.state, target)
                     coupling = (
                         nac_norm(nac)
-                        if self.config.spawn_metric == "nac_norm"
+                        if self.config.spawning.metric == "nac_norm"
                         else projected_coupling(trajectory, nac)
                     )
                 candidate = SpawnCandidate(
@@ -1732,7 +1750,7 @@ class SimulationRunner:
                 crossing_snapshot = None
                 if (
                     self.active_spawn_snapshot is None
-                    and candidate.coupling >= self.config.spawn_threshold
+                    and candidate.coupling >= self.config.spawning.threshold
                     and SpawnMonitor.key(candidate) not in self.monitor.pending
                 ):
                     crossing_snapshot = self.previous_step_start_snapshot
@@ -1785,7 +1803,7 @@ class SimulationRunner:
             )
             child.previous_wavefunction = child.electronic.wavefunction
 
-        coupling_dt = self.config.coupling_time_step or self.config.time_step
+        coupling_dt = self.config.dynamics.coupling_time_step or self.config.dynamics.time_step
         while child.time - 1.0e-12 > entry_time:
             trial_dt = min(coupling_dt, child.time - entry_time)
             while True:
@@ -1818,7 +1836,7 @@ class SimulationRunner:
         return child
 
     def _spawn(self, candidate: SpawnCandidate) -> None:
-        if len(self.state.trajectories) >= self.config.max_trajectories:
+        if len(self.state.trajectories) >= self.config.spawning.max_trajectories:
             return
         parent_index = next(
             (
@@ -1829,11 +1847,11 @@ class SimulationRunner:
             candidate.parent_index,
         )
         parent = self.state.trajectories[parent_index]
-        if self.config.spawn_strategy == "coupling_optimized":
+        if self.config.spawning.strategy == "coupling_optimized":
             child = make_coupling_optimized_child(
-                candidate, parent, self.config.random_seed + parent.spawn_count
+                candidate, parent, self.config.initial_conditions.seed + parent.spawn_count
             )
-        elif self.config.spawn_momentum == "isotropic":
+        elif self.config.spawning.momentum == "isotropic":
             child = make_isotropic_child(candidate, parent)
         else:
             child = make_child(candidate, parent)
@@ -1843,7 +1861,7 @@ class SimulationRunner:
             )
             self.active_spawn_snapshot = None
             return
-        if overlaps_existing(child, self.state.trajectories, self.config.spawn_overlap_max):
+        if overlaps_existing(child, self.state.trajectories, self.config.spawning.overlap_max):
             self.state.events.append(
                 {
                     "kind": "failed_spawn",
@@ -1874,7 +1892,7 @@ class SimulationRunner:
         snapshot = self.active_spawn_snapshot
         if snapshot is None:
             raise RuntimeError("spawn replay snapshot is missing")
-        if overlaps_existing(child, snapshot.state.trajectories, self.config.spawn_overlap_max):
+        if overlaps_existing(child, snapshot.state.trajectories, self.config.spawning.overlap_max):
             self.state.events.append(
                 {
                     "kind": "failed_spawn",
@@ -1938,7 +1956,7 @@ class SimulationRunner:
         self.writer.begin_replay(window_id, entry_step=self.state.step, frontier_step=frontier_step)
         self.writer.write_step(
             self.state,
-            self.config.num_states,
+            self.config.electronic.states,
             {"spawn_insertion": 1},
             self.classical_energy_references,
             self.quantum_energy_reference,
@@ -1960,7 +1978,7 @@ class SimulationRunner:
             self.writer.reset_replay(window.identifier)
             self.writer.write_step(
                 self.state,
-                self.config.num_states,
+                self.config.electronic.states,
                 {"spawn_insertion": 1},
                 self.classical_energy_references,
                 self.quantum_energy_reference,
@@ -1974,7 +1992,7 @@ class SimulationRunner:
             self.writer.reset_replay(window.identifier)
             self.writer.write_step(
                 self.state,
-                self.config.num_states,
+                self.config.electronic.states,
                 {"spawn_insertion": 1},
                 self.classical_energy_references,
                 self.quantum_energy_reference,
@@ -2306,13 +2324,13 @@ class SimulationRunner:
             }
             self.writer.write_step(
                 self.state,
-                self.config.num_states,
+                self.config.electronic.states,
                 self.last_quantum_diagnostics,
                 self.classical_energy_references,
                 self.quantum_energy_reference,
             )
             self._checkpoint()
-        target_time = self.config.simulation_time
+        target_time = self.config.dynamics.simulation_time
         if stop_after_time is not None:
             target_time = min(target_time, max(self.state.quantum_time, float(stop_after_time)))
         target_step = (
@@ -2327,7 +2345,7 @@ class SimulationRunner:
             dt = self._nuclear_time_step(target_time)
             start_in_coupling = self._coupling_region_active()
             start_matrices = self.state.matrices or self._build_matrices(dt)
-            removed = prune_by_overlap(self.state, self.config.overlap_threshold)
+            removed = prune_by_overlap(self.state, self.config.spawning.overlap_threshold)
             if removed:
                 self.state.events.append(
                     {
@@ -2384,7 +2402,7 @@ class SimulationRunner:
             self.state.step += 1
             self.centroid_cache.clear()
             self._evaluate_missing_trajectories()
-            coupling_dt = self.config.coupling_time_step or self.config.time_step
+            coupling_dt = self.config.dynamics.coupling_time_step or self.config.dynamics.time_step
             if (
                 dt > coupling_dt + 1.0e-15
                 and not start_in_coupling
@@ -2413,7 +2431,7 @@ class SimulationRunner:
                 self._check_classical_energies()
             except RuntimeError as exc:
                 if (
-                    self.config.adaptive_classical_timestep
+                    self.config.dynamics.adaptive_classical_timestep
                     and "classical energy violation" in str(exc)
                     and self._retry_nuclear_step(self.active_step_snapshot, dt, str(exc))
                 ):
@@ -2464,8 +2482,8 @@ class SimulationRunner:
             )
             self.last_quantum_diagnostics["nuclear_time_step"] = dt
             if (
-                self.state.step % self.config.output_every == 0
-                or self.state.quantum_time >= self.config.simulation_time - 1.0e-12
+                self.state.step % self.config.output.every == 0
+                or self.state.quantum_time >= self.config.dynamics.simulation_time - 1.0e-12
             ):
                 output = self.queue.add(
                     TaskKind.OUTPUT,
@@ -2477,7 +2495,7 @@ class SimulationRunner:
                     output,
                     lambda current: self.writer.write_step(
                         self.state,
-                        self.config.num_states,
+                        self.config.electronic.states,
                         self.last_quantum_diagnostics,
                         self.classical_energy_references,
                         self.quantum_energy_reference,
@@ -2487,7 +2505,7 @@ class SimulationRunner:
             self.active_step_snapshot = None
             if not self._in_replay:
                 self._checkpoint()
-        if self.state.quantum_time < self.config.simulation_time - 1.0e-12:
+        if self.state.quantum_time < self.config.dynamics.simulation_time - 1.0e-12:
             self._checkpoint()
             return SimulationResult(
                 self.run_directory,
@@ -2506,7 +2524,7 @@ class SimulationRunner:
             self._build_matrices()
             self.writer.write_step(
                 self.state,
-                self.config.num_states,
+                self.config.electronic.states,
                 self.last_quantum_diagnostics,
                 self.classical_energy_references,
                 self.quantum_energy_reference,
@@ -2562,8 +2580,8 @@ def restart_from_checkpoint(
                 "restart simulation_time must be finite and no earlier than "
                 f"the checkpoint time {metadata['quantum_time']}"
             )
-        config = dataclasses.replace(config, simulation_time=endpoint)
-    config = dataclasses.replace(config, run_directory=current.parent.parent)
+        config = config.with_changes(dynamics={"simulation_time": endpoint})
+    config = config.with_changes(output={"run_directory": current.parent.parent})
     if device is not None:
-        config = dataclasses.replace(config, device=str(device))
+        config = config.with_changes(dynamics={"device": str(device)})
     return run(config, provider, restart=True)

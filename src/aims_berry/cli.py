@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import replace
 from pathlib import Path
 
 from ._version import version_info, version_string
@@ -87,7 +86,7 @@ def _run_ensemble_cli(config, transport, max_wait, restart) -> int:
     from .ensemble import run_ensemble
 
     outcome = run_ensemble(config, transport=transport, max_wait=max_wait, restart=restart)
-    for seed, value in zip(config.ensemble_seeds, outcome.results):
+    for seed, value in zip(config.ensemble.seeds, outcome.results):
         print(seed, f"FAILED: {value}" if isinstance(value, BaseException) else value.history)
     if outcome.requests_per_call:
         sizes = outcome.requests_per_call
@@ -109,12 +108,18 @@ def _run_ensemble_cli(config, transport, max_wait, restart) -> int:
 
 def _validated_config(path: Path):
     config = load_config(path)
-    atoms, positions = read_xyz(config.geometry, config.geometry_units)
-    masses_and_widths(atoms, config.gaussian_widths, config.nuclear_masses)
-    if config.momenta is not None and not config.momenta.is_file():
-        raise ConfigError(f"momenta file does not exist: {config.momenta}")
-    if isinstance(config.hessian, Path) and not config.hessian.is_file():  # or `hessian provider`
-        raise ConfigError(f"Hessian file does not exist: {config.hessian}")
+    atoms, positions = read_xyz(config.system.geometry, config.system.units)
+    masses_and_widths(atoms, config.dynamics.gaussian_widths, config.system.masses)
+    if (
+        config.initial_conditions.momenta is not None
+        and not config.initial_conditions.momenta.is_file()
+    ):
+        raise ConfigError(f"momenta file does not exist: {config.initial_conditions.momenta}")
+    if (
+        isinstance(config.initial_conditions.hessian, Path)
+        and not config.initial_conditions.hessian.is_file()
+    ):  # or `hessian provider`
+        raise ConfigError(f"Hessian file does not exist: {config.initial_conditions.hessian}")
     return config, atoms, positions
 
 
@@ -136,12 +141,12 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "valid": True,
-                    "provider": config.provider,
+                    "provider": config.electronic.provider,
                     "atoms": len(atoms),
                     "degrees_of_freedom": int(positions.size),
-                    "states": config.num_states,
-                    "steps": config.nsteps,
-                    "run_directory": str(config.run_directory),
+                    "states": config.electronic.states,
+                    "steps": config.dynamics.nsteps,
+                    "run_directory": str(config.output.run_directory),
                 },
                 indent=2,
             )
@@ -149,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "run":
         config, _, _ = _validated_config(args.input)
-        if config.ensemble_seeds:
+        if config.ensemble.seeds:
             return _run_ensemble_cli(config, None, None, False)
         result = run(config)
         print(result.history)
@@ -157,15 +162,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ensemble":
         config, _, _ = _validated_config(args.input)
         if args.seeds:
-            config = replace(config, ensemble_seeds=parse_seeds(args.seeds))
-        if not config.ensemble_seeds:
+            config = config.with_changes(ensemble={"seeds": parse_seeds(args.seeds)})
+        if not config.ensemble.seeds:
             raise SystemExit("aims-berry ensemble: give --seeds or set ensemble_seeds in the input")
         overrides = {
-            "ensemble_cpu_workers": args.cpu_workers,
-            "ensemble_member_threads": args.member_threads,
-            "ensemble_server_threads": args.server_threads,
+            "cpu_workers": args.cpu_workers,
+            "member_threads": args.member_threads,
+            "server_threads": args.server_threads,
         }
-        config = replace(config, **{k: v for k, v in overrides.items() if v is not None})
+        config = config.with_changes(ensemble={k: v for k, v in overrides.items() if v is not None})
         return _run_ensemble_cli(config, args.transport, args.max_wait, args.restart)
     if args.command == "restart":
         result = restart_from_checkpoint(
@@ -182,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         print(export_readable_history(args.history, args.output))
         return 0
     history = args.history / "simulation.h5" if args.history.is_dir() else args.history
-    observables = load_config(args.input).observables if args.input else ()
+    observables = load_config(args.input).output.observables if args.input else ()
     for product in analyze_run(history, args.output, observables):
         print(product)
     return 0

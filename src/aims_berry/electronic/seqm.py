@@ -41,6 +41,7 @@ from .base import (
     ElectronicStructureResult,
     ProviderCapabilities,
     WavefunctionState,
+    legacy_provider_options,
     stored_payload,
 )
 
@@ -1284,21 +1285,24 @@ def _converger_option(value: Any) -> list[Any] | None:
 
 
 def from_config(config) -> SeqmProvider:
-    options = config.provider_option_dict()
-    excited = str(options.get("excited_method", config.electronic_method)).lower()
+    options = legacy_provider_options(config)
+    excited = str(config.electronic.method or "casci").lower()
     if excited not in {"casci", "cvx"}:
-        excited = "casci"
+        raise ElectronicStructureError(
+            f"seqm electronic.method must be casci or cvx, got {config.electronic.method!r}",
+            retryable=False,
+        )
     active = options.get("active_mo_indices", "homo:lumo")
     # ``homo-x:lumo+y`` window, or explicit (zero-based) MO indices
     active = [int(i) for i in active] if isinstance(active, (tuple, list)) else str(active)
     return SeqmProvider(
-        num_states=config.num_states,
+        num_states=config.electronic.states,
         method=str(options.get("method", "OM3")),
         excited_method=excited,
         active_mo_indices=active,
         mult_target=int(options.get("mult_target", 1)),
         scf_eps=float(options.get("scf_eps", 1.0e-10)),
         scf_converger=_converger_option(options.get("scf_converger")),
-        charge=config.charge,
+        charge=config.system.charge,
         options=options,
     )

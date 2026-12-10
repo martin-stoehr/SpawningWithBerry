@@ -4,7 +4,14 @@ import numpy as np
 import pytest
 
 from aims_berry import CallableProvider, ProviderCapabilities, SimulationConfig
-from aims_berry.config import BOHR_PER_ANGSTROM, ConfigError
+from aims_berry.config import (
+    BOHR_PER_ANGSTROM,
+    ConfigError,
+    ElectronicConfig,
+    InitialConditionsConfig,
+    OutputConfig,
+    SystemConfig,
+)
 from aims_berry.electronic.base import ElectronicProperties
 from aims_berry.geometry import (
     InitialConditionError,
@@ -61,11 +68,17 @@ def test_hessian_units_are_required(tmp_path):
     np.savetxt(tmp_path / "h.txt", WATER_HESSIAN)
     with pytest.raises(ConfigError, match="hessian_units is required"):
         SimulationConfig(
-            provider="custom",
-            geometry=xyz,
-            initial_condition="wigner",
-            hessian=tmp_path / "h.txt",
-            electronic_method="custom",
+            system=SystemConfig(
+                geometry=xyz,
+            ),
+            initial_conditions=InitialConditionsConfig(
+                method="wigner",
+                hessian=tmp_path / "h.txt",
+            ),
+            electronic=ElectronicConfig(
+                provider="custom",
+                method="custom",
+            ),
         )
 
 
@@ -94,7 +107,7 @@ def test_rigid_body_contamination_is_not_sampled():
     assert worst < 0.3
 
 
-def _runner(tmp_path, hessian, **overrides):
+def _runner(tmp_path, hessian, **initial_conditions):
     xyz = tmp_path / "w.xyz"
     xyz.write_text(
         "3\nwater\n"
@@ -102,16 +115,16 @@ def _runner(tmp_path, hessian, **overrides):
     )
     np.savetxt(tmp_path / "h.txt", hessian)
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        initial_condition="wigner",
-        hessian=tmp_path / "h.txt",
-        hessian_units="hartree/bohr^2",
-        temperature=300.0,
-        electronic_method="custom",
-        write_readable=False,
-        run_directory=tmp_path / "run",
-        **overrides,
+        system=SystemConfig(geometry=xyz),
+        electronic=ElectronicConfig(provider="custom", method="custom"),
+        initial_conditions=InitialConditionsConfig(
+            method="wigner",
+            hessian=tmp_path / "h.txt",
+            hessian_units="hartree/bohr^2",
+            temperature=300.0,
+            **initial_conditions,
+        ),
+        output=OutputConfig(readable=False, run_directory=tmp_path / "run"),
     )
 
     def flat(request):
@@ -135,7 +148,7 @@ def test_an_implausible_initial_condition_stops_the_run(tmp_path):
         InitialConditionError, match=r"bond from .* A \(\d+ %, max_initial_bond_strain"
     ):
         _runner(tmp_path, soft)
-    runner = _runner(tmp_path, soft, max_initial_bond_strain=None)  # the check can be switched off
+    runner = _runner(tmp_path, soft, max_bond_strain=None)  # the check can be switched off
     runner.close()
 
 
@@ -149,14 +162,22 @@ def _provider_runner(tmp_path, geometry=WATER, capabilities=True):
         )
     )
     config = SimulationConfig(
-        provider="custom",
-        geometry=xyz,
-        initial_condition="wigner",
-        hessian="provider",
-        temperature=300.0,
-        electronic_method="custom",
-        write_readable=False,
-        run_directory=tmp_path / "run",
+        system=SystemConfig(
+            geometry=xyz,
+        ),
+        initial_conditions=InitialConditionsConfig(
+            method="wigner",
+            hessian="provider",
+            temperature=300.0,
+        ),
+        electronic=ElectronicConfig(
+            provider="custom",
+            method="custom",
+        ),
+        output=OutputConfig(
+            readable=False,
+            run_directory=tmp_path / "run",
+        ),
     )
 
     def springs(request):
@@ -207,8 +228,11 @@ def test_hessian_provider_in_the_input_file(tmp_path):
     )
     deck.write_text(lines + "hessian provider\n")
     config = load_config(deck)
-    assert config.hessian == "provider" and config.hessian_units is None
-    assert config_from_dict(config.to_dict()).hessian == "provider"
+    assert (
+        config.initial_conditions.hessian == "provider"
+        and config.initial_conditions.hessian_units is None
+    )
+    assert config_from_dict(config.to_dict()).initial_conditions.hessian == "provider"
     deck.write_text(lines + "hessian provider\nhessian_units hartree/bohr^2\n")
     with pytest.raises(ConfigError, match="hessian_units applies to a Hessian file"):
         load_config(deck)

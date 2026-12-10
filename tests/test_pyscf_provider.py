@@ -1,4 +1,3 @@
-import dataclasses
 import importlib.util
 import json
 from pathlib import Path
@@ -80,7 +79,7 @@ def test_active_orbital_alignment_contragrediently_transforms_ci_coefficients():
 def test_ethylene_continuation_enters_casscf_without_repeating_rhf():
     root = Path(__file__).parents[1]
     config = load_config(root / "examples/ethylene_pyscf/production.in")
-    atoms, geometry = read_xyz(config.geometry, config.geometry_units)
+    atoms, geometry = read_xyz(config.system.geometry, config.system.units)
     provider = from_config(config)
     properties = frozenset({ElectronicProperties.ENERGIES})
     first_request = ElectronicStructureRequest(
@@ -121,11 +120,10 @@ def test_ethylene_continuation_enters_casscf_without_repeating_rhf():
 def test_h3_sa_casscf_energies_gradients_and_nacs():
     root = Path(__file__).parents[1]
     config = load_config(root / "examples/h3_pyscf/aims.in")
-    config = dataclasses.replace(
-        config,
-        provider_options=(*config.provider_options, ("orbital_selection", "overlap")),
+    config = config.with_changes(
+        electronic={"settings": {**config.electronic.settings, "orbital_selection": "overlap"}}
     )
-    atoms, geometry = read_xyz(config.geometry, config.geometry_units)
+    atoms, geometry = read_xyz(config.system.geometry, config.system.units)
     request = ElectronicStructureRequest(
         atoms=atoms,
         atomic_numbers=atomic_numbers(atoms),
@@ -172,7 +170,7 @@ def test_h3_sa_casscf_energies_gradients_and_nacs():
 def test_h3_selective_gradient_and_nac_match_full_request():
     root = Path(__file__).parents[1]
     config = load_config(root / "examples/h3_pyscf/aims.in")
-    atoms, geometry = read_xyz(config.geometry, config.geometry_units)
+    atoms, geometry = read_xyz(config.system.geometry, config.system.units)
     common = {
         "atoms": atoms,
         "atomic_numbers": atomic_numbers(atoms),
