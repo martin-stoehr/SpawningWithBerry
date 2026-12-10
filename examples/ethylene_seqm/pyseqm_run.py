@@ -12,12 +12,12 @@ root phases from wavefunction overlaps, and converts eV/Angstrom to atomic units
     python pyseqm_run.py --simulation-time 100 --run-directory run-test
     python pyseqm_run.py --restart                        # continue from the checkpoint
 
-The electronic-structure settings below take the place of the input's ``provider_option``
-lines; geometry, initial condition, time steps, and spawning come from the input file.
+The provider is built here in Python, with PySEQM's own parameters and aims-berry's interface
+settings (below, in place of the input's electronic section); geometry, initial condition,
+continuity checks, time steps, and spawning come from the input file.
 """
 
 import argparse
-import dataclasses
 from pathlib import Path
 
 import torch
@@ -27,31 +27,38 @@ from aims_berry.electronic.seqm import SeqmProvider
 
 DEFAULT_INPUT = Path(__file__).parent / "aims-cvx.in"
 
-# OM3/CVX-NDDO for the num_states lowest singlets.
-SEQM_SETTINGS = {
+# OM3/CVX-NDDO: PySEQM's seqm_parameters, as for a standalone PySEQM run (the provider adds the
+# molecule's elements and n_states).
+SEQM_PARAMETERS = {
     "method": "OM3",
-    "excited_method": "cvx",  # or "casci" (then also set active_mo_indices / fomo_kT)
     "scf_eps": 1.0e-10,
     # Damped linear mixing; the accelerated converger [4, {}] can land on a higher
     # SCF solution of twisted ethylene.
     "scf_converger": [0, 0.2],
+    "cvx_info": {"gradients": "analytic"},  # or casci_info (active_mo_indices, ...)
 }
-SEQM_OPTIONS = {
-    "cvx_gradients": "analytic",
+INTERFACE = {
     # Atomic SCF guess at every step: a carried-over density can trap the SCF on a
     # metastable branch that later disappears (a jump in all state energies).
     "warm_start_density": False,
     # Per-TBF CVX warm start (reference and amplitudes of the previous step).
     "warm_start": True,
-    # Continuity gates: a failed gate refines the nuclear step of that TBF.
-    "ci_root_overlap_min": 0.7,
-    "energy_gradient_consistency_tolerance": 1.0e-4,
-    "continuity_policy": "error",
 }
 
 
-def make_provider(num_states: int, charge: int = 0) -> SeqmProvider:
-    return SeqmProvider(num_states=num_states, charge=charge, options=SEQM_OPTIONS, **SEQM_SETTINGS)
+def make_provider(config) -> SeqmProvider:
+    continuity = config.continuity  # the input's continuity checks
+    return SeqmProvider(
+        states=config.electronic.states,
+        parameters=SEQM_PARAMETERS,
+        interface=INTERFACE,
+        charge=config.system.charge,
+        continuity={
+            "ci_root_overlap_min": continuity.ci_root_overlap_min,
+            "energy_gradient_tolerance": continuity.energy_gradient_tolerance,
+            "policy": continuity.policy,
+        },
+    )
 
 
 def parse_arguments(argv=None):
@@ -74,14 +81,15 @@ def parse_arguments(argv=None):
 def main(argv=None) -> None:
     args = parse_arguments(argv)
     config = load_config(args.input)
-    overrides = {"device": args.device, "electronic_device": args.electronic_device}
+    dynamics = {"device": args.device}
     if args.simulation_time is not None:
-        overrides["simulation_time"] = args.simulation_time
-    if args.run_directory is not None:
-        overrides["run_directory"] = args.run_directory
-    config = dataclasses.replace(config, **overrides)
+        dynamics["simulation_time"] = args.simulation_time
+    output = {} if args.run_directory is None else {"run_directory": args.run_directory}
+    config = config.with_changes(
+        dynamics=dynamics, electronic={"device": args.electronic_device}, output=output
+    )
 
-    provider = make_provider(config.num_states, config.charge)
+    provider = make_provider(config)
     result = run(config, provider=provider, restart=args.restart)
 
     state = result.state

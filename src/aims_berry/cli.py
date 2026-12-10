@@ -22,6 +22,14 @@ def _parser() -> argparse.ArgumentParser:
     version.add_argument("--json", action="store_true", dest="as_json")
     validate = commands.add_parser("validate", help="parse and validate an input file")
     validate.add_argument("input", type=Path)
+    point = commands.add_parser(
+        "single-point",
+        help="evaluate the input's electronic section alone (provider as the dynamics build it)",
+    )
+    point.add_argument("input", type=Path)
+    point.add_argument(
+        "--geometry", type=Path, help="XYZ file in the input's units; default: the input's geometry"
+    )
     execute = commands.add_parser("run", help="start a simulation")
     execute.add_argument("input", type=Path)
     restart = commands.add_parser("restart", help="resume an exact checkpoint")
@@ -151,6 +159,12 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+    if args.command == "single-point":
+        from .single_point import single_point
+
+        config, _, _ = _validated_config(args.input)
+        print(json.dumps(single_point(config, args.geometry), indent=2, default=str))
         return 0
     if args.command == "run":
         config, _, _ = _validated_config(args.input)

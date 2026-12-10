@@ -12,6 +12,7 @@ from aims_berry import backend as B
 from aims_berry.config import BOHR_PER_ANGSTROM
 from aims_berry.electronic.base import (
     ElectronicProperties,
+    ElectronicStructureError,
     ElectronicStructureRequest,
     WavefunctionState,
 )
@@ -65,7 +66,7 @@ def _request(geometry, *, atoms=ATOMS, gradients=True, previous=None, active=1):
 
 @pytest.fixture(scope="module")
 def provider():
-    return SeqmProvider(num_states=3, scf_eps=1e-12)
+    return SeqmProvider(states=3, parameters={"scf_eps": 1e-12})
 
 
 def test_gradients_match_energy_differences_in_atomic_units(provider):
@@ -93,7 +94,7 @@ def test_gradients_match_energy_differences_in_atomic_units(provider):
 
 
 def test_fomo_gradients_match_energy_differences_and_batch_sizes_may_change():
-    fomo = SeqmProvider(num_states=3, scf_eps=1e-12, options={"fomo_kT": 0.5})
+    fomo = SeqmProvider(states=3, parameters={"scf_eps": 1e-12, "occ_mode": 2, "occ_kT": 0.5})
     assert not fomo.state_tracking
     geometry = _distorted(seed=8)
     result = fomo.evaluate_batch([_request(geometry), _request(_distorted(seed=9))])[0]
@@ -153,7 +154,7 @@ def test_checkpoint_round_trip_restores_referenced_wavefunctions(provider, tmp_p
     identifier = result.wavefunction.identifier
     provider.set_checkpoint_references(frozenset({identifier}))
     metadata = provider.dump_state(tmp_path)
-    fresh = SeqmProvider(num_states=3, scf_eps=1e-12)
+    fresh = SeqmProvider(states=3, parameters={"scf_eps": 1e-12})
     fresh.load_state(tmp_path, metadata)
     assert set(fresh._states) == {identifier}
     continued = fresh.evaluate(
@@ -208,7 +209,7 @@ def test_screened_pairs_are_masked(provider):
 
 @pytest.fixture(scope="module")
 def cvx():
-    return SeqmProvider(num_states=3, excited_method="cvx", scf_converger=[4, {}])
+    return SeqmProvider(states=3, parameters={"scf_converger": [4, {}], "cvx_info": {}})
 
 
 def test_cvx_gradients_warm_starts_and_batches(cvx):
@@ -302,15 +303,25 @@ def test_cvx_results_record_how_the_reference_was_found(cvx):
     json.dumps(second.metadata["cvx"])  # stored with the run's history
 
 
-def test_cvx_provider_options_reach_pyseqm():
-    provider = SeqmProvider(
-        num_states=3,
-        excited_method="cvx",
-        scf_converger=[4, {}],
-        options={"cvx_n_proj": 2, "cvx_auto_n_proj": False, "cvx_gradients": "analytic"},
-    )
-    info = provider.seqm_parameters([6, 6, 1, 1, 1, 1])["cvx_info"]
-    assert (info["n_proj"], info["auto_n_proj"], info["gradients"]) == (2, False, "analytic")
+def test_pyseqm_parameters_reach_pyseqm_unchanged():
+    """The provider's parameters are PySEQM's own; it adds only elements and the number of states.
+    The keyword format's ``provider_option cvx_<key>`` are translated into ``cvx_info``."""
+    from aims_berry.electronic.seqm import legacy_settings
+
+    native = {"scf_converger": [4, {}], "cvx_info": {"n_proj": 2, "auto_n_proj": False}}
+    provider = SeqmProvider(states=3, parameters=native)
+    parameters = provider.seqm_parameters([6, 6, 1, 1, 1, 1])
+    info = parameters["cvx_info"]
+    assert (info["n_proj"], info["auto_n_proj"], info["n_states"]) == (2, False, 3)
+    assert parameters["scf_converger"] == [4, {}] and parameters["elements"] == [0, 1, 6]
+    translated, interface = legacy_settings({"cvx_n_proj": 2, "warm_start": True}, "cvx")
+    assert translated == {"cvx_info": {"n_proj": 2}} and interface == {"warm_start": True}
+    with pytest.raises(ElectronicStructureError, match="n_states 2 differs"):
+        SeqmProvider(states=3, parameters={"cvx_info": {"n_states": 2}})
+    with pytest.raises(ElectronicStructureError, match="one excited-state block"):
+        SeqmProvider(states=3, parameters={"cvx_info": {}, "casci_info": {}})
+    with pytest.raises(ElectronicStructureError, match="unknown settings"):
+        SeqmProvider(states=3, interface={"warm_starts": True})
     result = provider.evaluate(_request(_distorted(seed=11, scale=0.05)))
     assert result.metadata["cvx"]["n_proj"] == 2
 
@@ -320,7 +331,7 @@ def test_a_reselected_lowest_cvx_root_is_an_event(cvx):
     (warm_root_check), and the provider reports it; a failed continuity gate would say why."""
     geometry = _distorted(seed=11, scale=0.05)
     two = SeqmProvider(
-        num_states=3, excited_method="cvx", scf_converger=[4, {}], options={"cvx_n_proj": 2}
+        states=3, parameters={"scf_converger": [4, {}], "cvx_info": {"n_proj": 2}}
     ).evaluate(_request(geometry))
     warm = dict(two.wavefunction.payload["warm_start"])
     second = torch.zeros_like(warm["r"])

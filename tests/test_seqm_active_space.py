@@ -124,10 +124,12 @@ def _twisted(angle_degrees=40.0):
     return xyz
 
 
-def _provider(**options):
-    active = options.pop("active_mo_indices", "homo-2:lumo+2")
+def _provider(active_mo_indices="homo-2:lumo+2", **interface):
     return SeqmProvider(
-        num_states=3, charge=1, active_mo_indices=active, scf_eps=1e-10, options=options
+        states=3,
+        charge=1,
+        parameters={"scf_eps": 1e-10, "casci_info": {"active_mo_indices": active_mo_indices}},
+        interface=interface,
     )
 
 

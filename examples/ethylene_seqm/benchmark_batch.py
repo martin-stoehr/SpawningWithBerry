@@ -57,7 +57,7 @@ def request(gradients=True):
     )
 
 
-provider = SeqmProvider(num_states=3, options={"fomo_kT": 3.85})
+provider = SeqmProvider(states=3, parameters={"occ_mode": 2, "occ_kT": 3.85})  # FOMO-CASCI
 provider.evaluate_batch([request() for _ in range(2)])  # warm-up / compile
 rows = []
 for n in sizes:

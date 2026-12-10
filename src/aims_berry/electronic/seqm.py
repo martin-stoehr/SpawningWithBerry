@@ -26,6 +26,7 @@ import os
 import time
 import uuid
 import warnings
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,6 @@ from .base import (
     ElectronicStructureResult,
     ProviderCapabilities,
     WavefunctionState,
-    legacy_provider_options,
     stored_payload,
 )
 
@@ -104,33 +104,39 @@ class SeqmProvider(BaseProvider):
     def __init__(
         self,
         *,
-        num_states: int,
-        method: str = "OM3",
-        excited_method: str = "casci",
-        active_mo_indices: str | list[int] = "homo:lumo",
-        mult_target: int = 1,
-        scf_eps: float = 1.0e-10,
-        scf_converger: Any = None,
+        states: int,
+        parameters: Mapping[str, Any] | None = None,
+        interface: Mapping[str, Any] | None = None,
         charge: int = 0,
-        options: dict[str, Any] | None = None,
+        continuity: Mapping[str, Any] | None = None,
     ) -> None:
-        self.options = dict(options or {})
-        self.num_states = int(num_states)
-        self.excited_method = excited_method.lower()
-        if self.excited_method not in {"casci", "cvx"}:
-            raise ElectronicStructureError(
-                "seqm excited_method must be casci or cvx", retryable=False
-            )
+        """``parameters``: PySEQM's ``seqm_parameters``, as for a standalone PySEQM run (``method``,
+        ``scf_eps``, ``scf_converger``, ..., and one excited-state block, ``casci_info`` or
+        ``cvx_info``, which selects the method); the provider adds only what depends on the
+        molecule (``elements``) or on this setup (``n_states`` from ``states``, PySEQM's parameter
+        directory).  ``interface``: aims-berry's per-basis-function settings (`INTERFACE_KEYS`).
+        ``continuity``: ``ci_root_overlap_min``, ``energy_gradient_tolerance``, ``policy``."""
+        self.num_states = int(states)
         self.charge = int(charge)
-        self.mult_target = int(mult_target)
-        self.continuity_policy = str(self.options.get("continuity_policy", "error")).lower()
+        self.options = dict(interface or {})
+        unknown = sorted(set(self.options) - INTERFACE_KEYS)
+        if unknown:
+            raise ElectronicStructureError(
+                f"seqm interface: unknown settings {unknown}; known: {sorted(INTERFACE_KEYS)}",
+                retryable=False,
+            )
+        native, self.excited_method = _native_parameters(parameters, self.num_states)
+        block = native[f"{self.excited_method}_info"]
+        self.mult_target = int(block.get("mult_target", 1))
+        continuity = dict(continuity or {})
+        self.continuity_policy = str(continuity.get("policy", "error")).lower()
         if self.continuity_policy not in {"error", "record"}:
             raise ElectronicStructureError(
-                "seqm continuity_policy must be 'error' or 'record'", retryable=False
+                "seqm continuity policy must be 'error' or 'record'", retryable=False
             )
-        self.ci_root_overlap_min = float(self.options.get("ci_root_overlap_min", 0.0))
+        self.ci_root_overlap_min = float(continuity.get("ci_root_overlap_min", 0.0))
         self.energy_gradient_tolerance = float(
-            self.options.get("energy_gradient_consistency_tolerance", float("inf"))
+            continuity.get("energy_gradient_tolerance", float("inf"))
         )
         # Off by default: a density carried over from the previous step can keep the
         # SCF on a metastable branch that later vanishes, which shows up as a jump in
@@ -146,10 +152,12 @@ class SeqmProvider(BaseProvider):
         # the active orbitals in the SCF.  It removes the RHF branch switching of
         # strongly twisted double bonds, where (pi)^2 and (pi*)^2 closed shells cross
         # and plain RHF-CASCI surfaces jump.  ``fomo_kT`` is the width in eV.
-        fomo = self.options.get("fomo_kT")
-        self.fomo_kT = None if fomo in (None, False, "none") else float(fomo)
+        # (PySEQM: occ_mode 2 with occ_kT and smearing)
+        self.fomo_kT = float(native["occ_kT"]) if int(native.get("occ_mode", 0)) == 2 else None
         if self.fomo_kT is not None and self.excited_method != "casci":
-            raise ElectronicStructureError("fomo_kT applies to CASCI only", retryable=False)
+            raise ElectronicStructureError(
+                "FOMO (occ_mode 2) applies to CASCI only", retryable=False
+            )
         # PySEQM does not combine FOMO with active-space tracking (the index-based
         # smearing window and a tracked active space can drift apart).
         # Per-TBF PySEQM warm starts (the previous step's CVX reference and
@@ -219,39 +227,12 @@ class SeqmProvider(BaseProvider):
         self._selection_engines: dict[tuple[int, ...], tuple[dict[str, Any], Any]] = {}
         self._hessians: dict[bytes, torch.Tensor] = {}  # S0 Hessians by molecule and geometry
         seqm, ElectronicStructure, *_ = _imports()
-        parameters: dict[str, Any] = {
-            "method": method,
-            "scf_eps": float(scf_eps),
-            # Damped linear mixing by default: PySEQM's accelerated converger [4, {}]
-            # was seen to land on a higher-energy SCF solution of twisted ethylene.
-            "scf_converger": list(scf_converger) if scf_converger is not None else [0, 0.2],
-            "elements": [0],  # completed per species set in _engine
-            "learned": [],
-            "parameter_file_dir": os.path.join(os.path.dirname(seqm.__file__), "params", ""),
-        }
-        if self.excited_method == "casci":
-            parameters["scf_backward"] = int(self.options.get("scf_backward", 1))
-            if self.fomo_kT is not None:
-                parameters["occ_mode"] = 2
-                parameters["occ_kT"] = self.fomo_kT
-                parameters["smearing"] = str(self.options.get("fomo_smearing", "erfc"))
-            parameters["casci_info"] = {
-                "n_states": self.num_states,
-                "mult_target": self.mult_target,
-                "active_mo_indices": active_mo_indices,
-            }
-        else:
-            # provider_option cvx_<key> VALUE sets PySEQM's cvx_info[<key>] (validated by PySEQM)
-            parameters["cvx_info"] = {
-                "n_states": self.num_states,
-                "gradients": "analytic",
-                **{
-                    key[len("cvx_") :]: value
-                    for key, value in self.options.items()
-                    if key.startswith("cvx_")
-                },
-            }
-            parameters["cvx_info"]["gradients"] = str(parameters["cvx_info"]["gradients"])
+        parameters = native
+        parameters["elements"] = [0]  # completed per species set in _engine
+        parameters.setdefault("learned", [])
+        parameters.setdefault(
+            "parameter_file_dir", os.path.join(os.path.dirname(seqm.__file__), "params", "")
+        )
         self._base_parameters = parameters
         self._ElectronicStructure = ElectronicStructure
         self._engines: dict[tuple[int, ...], tuple[dict[str, Any], Any]] = {}
@@ -1273,6 +1254,79 @@ def _phase_wavefunction(wavefunction: dict[str, Any], phases: torch.Tensor) -> d
     return phased
 
 
+INTERFACE_KEYS = frozenset(
+    {
+        "state_tracking",
+        "warm_start",
+        "warm_start_density",
+        "active_space_selection",
+        "active_space_pi_atoms",
+        "active_space_pi_ranking",
+        "active_space_pi_min_weight",
+        "active_space_rotation",
+    }
+)
+_PROVIDER_SET = ("elements",)  # per molecule
+
+
+def _plain_data(value: Any) -> Any:
+    """Plain dicts and lists (from a frozen configuration) for PySEQM."""
+    if isinstance(value, Mapping):
+        return {str(key): _plain_data(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_plain_data(item) for item in value]
+    return value
+
+
+def _native_parameters(parameters: Mapping[str, Any] | None, states: int) -> tuple[dict, str]:
+    """PySEQM's parameters with this setup's defaults, and the excited-state method they select."""
+    native = _plain_data(dict(parameters or {}))
+    given = sorted(set(native) & set(_PROVIDER_SET))
+    if given:
+        raise ElectronicStructureError(
+            f"seqm parameters: {given} are set by the provider per molecule", retryable=False
+        )
+    blocks = [key for key in ("casci_info", "cvx_info", "excited_states") if key in native]
+    if len(blocks) > 1:
+        raise ElectronicStructureError(
+            f"seqm parameters: one excited-state block, got {blocks}", retryable=False
+        )
+    if not blocks:
+        native["casci_info"] = {}
+        blocks = ["casci_info"]
+    if blocks == ["excited_states"]:
+        block = dict(native.pop("excited_states"))
+        method = str(block.pop("method", "")).lower()
+        native[f"{method}_info"] = block
+    method = blocks[0][: -len("_info")] if blocks[0] != "excited_states" else method
+    if method not in {"casci", "cvx"}:
+        raise ElectronicStructureError(
+            f"seqm provides CASCI and CVX states, got {method!r}", retryable=False
+        )
+    block = native[f"{method}_info"]
+    if block.get("n_states", states) != states:
+        raise ElectronicStructureError(
+            f"seqm parameters: {method}_info n_states {block['n_states']} differs from the "
+            f"{states} states of electronic.states",
+            retryable=False,
+        )
+    block["n_states"] = states
+    native.setdefault("method", "OM3")
+    native.setdefault("scf_eps", 1.0e-10)
+    # Damped linear mixing by default: PySEQM's accelerated converger [4, {}] was seen to land on
+    # a higher-energy SCF solution of twisted ethylene.
+    native.setdefault("scf_converger", [0, 0.2])
+    if method == "casci":
+        block.setdefault("mult_target", 1)
+        block.setdefault("active_mo_indices", "homo:lumo")
+        native.setdefault("scf_backward", 1)
+    else:
+        block.setdefault("gradients", "analytic")
+    if int(native.get("occ_mode", 0)) == 2:
+        native.setdefault("smearing", "erfc")
+    return native, method
+
+
 def _converger_option(value: Any) -> list[Any] | None:
     """``provider_option scf_converger 0 0.2`` -> ``[0, 0.2]``; ``4`` -> ``[4, {}]``."""
     if value is None:
@@ -1284,25 +1338,60 @@ def _converger_option(value: Any) -> list[Any] | None:
     return [kind, *values[1:]]
 
 
+def legacy_settings(options: Mapping[str, Any], excited_method: str) -> tuple[dict, dict]:
+    """PySEQM parameters and interface settings from the provider options of the keyword format
+    (and of older stored configurations)."""
+    parameters: dict[str, Any] = {}
+    interface: dict[str, Any] = {}
+    block: dict[str, Any] = {}
+    fomo = options.get("fomo_kT")
+    for key, value in options.items():
+        if key in ("method", "scf_eps", "scf_backward"):
+            parameters[key] = value
+        elif key == "scf_converger":
+            parameters[key] = _converger_option(value)
+        elif key in ("active_mo_indices", "mult_target"):
+            if excited_method == "casci":
+                block[key] = [int(i) for i in value] if isinstance(value, (tuple, list)) else value
+        elif key.startswith("cvx_"):
+            if excited_method == "cvx":
+                block[key[len("cvx_") :]] = value
+        elif key == "fomo_kT":
+            if fomo not in (None, False, "none"):
+                parameters.update(occ_mode=2, occ_kT=float(fomo))
+        elif key == "fomo_smearing":
+            if fomo not in (None, False, "none"):
+                parameters["smearing"] = str(value)
+        elif key == "excited_method":
+            continue
+        elif key in INTERFACE_KEYS:
+            interface[key] = value
+        else:
+            raise ElectronicStructureError(f"unknown seqm provider option {key!r}", retryable=False)
+    parameters[f"{excited_method}_info"] = block
+    return parameters, interface
+
+
 def from_config(config) -> SeqmProvider:
-    options = legacy_provider_options(config)
-    excited = str(config.electronic.method or "casci").lower()
-    if excited not in {"casci", "cvx"}:
+    """The provider of the electronic section: PySEQM's parameters (``electronic.seqm``), the
+    interface settings, the molecule's charge, and (until the driver runs them) the continuity
+    checks."""
+    electronic = config.electronic
+    provider = SeqmProvider(
+        states=electronic.states,
+        parameters=electronic.settings,
+        interface=electronic.interface,
+        charge=config.system.charge,
+        continuity={
+            "ci_root_overlap_min": config.continuity.ci_root_overlap_min,
+            "energy_gradient_tolerance": config.continuity.energy_gradient_tolerance,
+            "policy": config.continuity.policy,
+        },
+    )
+    if electronic.method is not None and electronic.method.lower() != provider.excited_method:
         raise ElectronicStructureError(
-            f"seqm electronic.method must be casci or cvx, got {config.electronic.method!r}",
+            f"electronic.method {electronic.method!r} disagrees with the PySEQM parameters, "
+            f"which select {provider.excited_method!r}",
             retryable=False,
         )
-    active = options.get("active_mo_indices", "homo:lumo")
-    # ``homo-x:lumo+y`` window, or explicit (zero-based) MO indices
-    active = [int(i) for i in active] if isinstance(active, (tuple, list)) else str(active)
-    return SeqmProvider(
-        num_states=config.electronic.states,
-        method=str(options.get("method", "OM3")),
-        excited_method=excited,
-        active_mo_indices=active,
-        mult_target=int(options.get("mult_target", 1)),
-        scf_eps=float(options.get("scf_eps", 1.0e-10)),
-        scf_converger=_converger_option(options.get("scf_converger")),
-        charge=config.system.charge,
-        options=options,
-    )
+    return provider

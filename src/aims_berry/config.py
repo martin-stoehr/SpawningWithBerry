@@ -774,6 +774,10 @@ def legacy_to_sections(flat: Mapping[str, Any]) -> dict[str, Any]:
             nested["electronic"]["workers"] = int(value)
         else:
             settings[key] = list(value) if isinstance(value, tuple) else value
+    if provider == "seqm":  # PySEQM's own parameters, and aims-berry's interface settings
+        from .electronic.seqm import legacy_settings
+
+        settings, nested["electronic"]["interface"] = legacy_settings(settings, method)
     nested["electronic"]["settings"] = settings
     observables = nested["output"].get("observables")
     if observables:

@@ -24,7 +24,6 @@ The PySEQM settings are those of ``pyseqm_run.py``.  Each IC writes to
 """
 
 import argparse
-import dataclasses
 from pathlib import Path
 
 import torch
@@ -70,14 +69,14 @@ def main(argv=None) -> int:
     args = parse_arguments(argv)
     base = load_config(args.input)
     # The ICs' small dynamics tensors stay on the CPU; only PySEQM uses the GPU.
-    overrides = {"device": "cpu", "electronic_device": args.electronic_device}
+    dynamics = {"device": "cpu"}
     if args.simulation_time is not None:
-        overrides["simulation_time"] = args.simulation_time
-    base = dataclasses.replace(base, **overrides)
+        dynamics["simulation_time"] = args.simulation_time
+    base = base.with_changes(dynamics=dynamics, electronic={"device": args.electronic_device})
     seeds = parse_seeds(args.seeds)
     configs = member_configs(base, seeds, root=args.run_root)
 
-    provider = make_provider(base.num_states, base.charge)
+    provider = make_provider(base)
     outcome = run_ensemble(
         configs,
         provider,
