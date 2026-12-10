@@ -128,7 +128,7 @@ def _provider(active_mo_indices="homo-2:lumo+2", **interface):
     return SeqmProvider(
         states=3,
         charge=1,
-        parameters={"scf_eps": 1e-10, "casci_info": {"active_mo_indices": active_mo_indices}},
+        parameters={"scf_eps": 1e-10, "casci": {"active_mo_indices": active_mo_indices}},
         interface=interface,
     )
 
@@ -207,7 +207,7 @@ def test_explicit_index_list_from_the_input_file(tmp_path):
         "provider_option active_space_selection pi\nprovider_option active_space_pi_atoms 0 1 2 3 4 5\n"
     )
     provider = from_config(load_config(deck))
-    assert provider._base_parameters["casci_info"]["active_mo_indices"] == PI_SPACE
+    assert provider._base_parameters["casci"]["active_mo_indices"] == PI_SPACE
     assert provider.pi_atoms == (0, 1, 2, 3, 4, 5)
     assert provider.charge == 1
 
@@ -291,7 +291,7 @@ def test_pinned_reference_reproduces_the_provider_surface():
     point = _out_of_plane(PLANAR, 0.01)
     tracked = provider.evaluate(_request(point, previous=centre.wavefunction))
     parameters = provider.seqm_parameters(NUMBERS, around=centre)
-    assert parameters["casci_info"]["state_reference"][0]["avas_response"] is True
+    assert parameters["casci"]["state_reference"][0]["avas_response"] is True
     molecule = Molecule(
         Constants(),
         parameters,

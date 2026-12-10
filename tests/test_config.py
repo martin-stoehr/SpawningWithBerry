@@ -115,12 +115,12 @@ def test_ethylene_production_config_and_wigner_sample_are_reproducible():
     assert config.dynamics.nsteps == 517
     assert config.dynamics.time_step == 20.0
     assert config.dynamics.coupling_time_step == 5.0
-    assert config.dynamics.minimum_nuclear_time_step == 0.625
+    assert config.dynamics.min_nuclear_time_step == 0.625
     assert config.energy.classical_tolerance == 5.0e-3
     assert config.energy.classical_policy == "record"
     assert config.energy.classical_numerical_margin == 1.0e-8
     assert config.energy.cumulative_norm_tolerance == 1.0e-8
-    assert config.dynamics.min_time_step == 0.001220703125
+    assert config.dynamics.min_coefficient_time_step == 0.001220703125
     assert config.spawning.metric == "projected"
     assert config.spawning.threshold == pytest.approx(np.pi / 400.0)
     assert config.spawning.population == 1.0e-3
@@ -149,7 +149,7 @@ def test_ethylene_protocol_manifest_matches_production_controls():
     assert canonical["normal_time_step_au"] == config.dynamics.time_step
     assert (
         manifest["deliberate_deviations"]["minimum_nuclear_time_step_au"]
-        == config.dynamics.minimum_nuclear_time_step
+        == config.dynamics.min_nuclear_time_step
     )
     production_spawn = manifest["production_spawn_control"]
     assert production_spawn["threshold_au"] == config.spawning.threshold

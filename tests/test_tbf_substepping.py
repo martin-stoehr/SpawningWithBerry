@@ -66,7 +66,7 @@ def _runner(tmp_path, substepping, calls):
             time_step=4.0,
             simulation_time=8.0,
             coupling_mode="nac",
-            minimum_nuclear_time_step=0.25,
+            min_nuclear_time_step=0.25,
             nuclear_substepping=substepping,
         ),
         spawning=SpawningConfig(
@@ -141,7 +141,7 @@ def test_substepping_without_failures_matches_global_exactly(tmp_path):
 def test_exhausted_refinement_stops_without_global_retry(tmp_path):
     calls = []
     runner = _runner(tmp_path, "tbf", calls)
-    runner.config = runner.config.with_changes(dynamics={"minimum_nuclear_time_step": 2.0})
+    runner.config = runner.config.with_changes(dynamics={"min_nuclear_time_step": 2.0})
     with pytest.raises(ElectronicStructureError, match="continuity failure") as caught:
         runner.propagate()
     assert getattr(caught.value, "refinement_exhausted", False)

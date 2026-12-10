@@ -64,6 +64,14 @@ def _imports():
             "the seqm provider requires PySEQM (`pip install` it from its source tree)",
             retryable=False,
         ) from exc
+    from seqm.excited.options import ALIASES
+
+    if not set(BLOCKS.values()) <= set(ALIASES):  # pragma: no cover - an older PySEQM
+        raise ElectronicStructureError(
+            f"this PySEQM ({seqm.__file__}) does not know the excited-state blocks "
+            f"{sorted(set(BLOCKS.values()) - set(ALIASES))}; update PySEQM",
+            retryable=False,
+        )
     return (
         seqm,
         ElectronicStructure,
@@ -109,8 +117,8 @@ class SeqmProvider(BaseProvider):
         charge: int = 0,
     ) -> None:
         """``parameters``: PySEQM's ``seqm_parameters``, as for a standalone PySEQM run (``method``,
-        ``scf_eps``, ``scf_converger``, ..., and one excited-state block, ``casci_info`` or
-        ``cvx_info``, which selects the method); the provider adds only what depends on the
+        ``scf_eps``, ``scf_converger``, ..., and one excited-state block, ``casci`` or
+        ``cvx_ci``, which selects the method); the provider adds only what depends on the
         molecule (``elements``) or on this setup (``n_states`` from ``states``, PySEQM's parameter
         directory).  ``interface``: aims-berry's per-basis-function settings (`INTERFACE_KEYS`)."""
         self.num_states = int(states)
@@ -123,7 +131,7 @@ class SeqmProvider(BaseProvider):
                 retryable=False,
             )
         native, self.excited_method = _native_parameters(parameters, self.num_states)
-        block = native[f"{self.excited_method}_info"]
+        block = native[BLOCKS[self.excited_method]]
         self.mult_target = int(block.get("mult_target", 1))
         # Off by default: a density carried over from the previous step can keep the
         # SCF on a metastable branch that later vanishes, which shows up as a jump in
@@ -302,7 +310,7 @@ class SeqmProvider(BaseProvider):
             }
             if self.active_space_rotation == "avas":
                 pinned.update(active_space_rotation=True, avas_response=True)
-            parameters["casci_info"]["state_reference"] = [pinned]
+            parameters[BLOCKS["casci"]]["state_reference"] = [pinned]
         return parameters
 
     def _selection_engine(self, atomic_numbers: tuple[int, ...]):
@@ -310,11 +318,7 @@ class SeqmProvider(BaseProvider):
         key = tuple(sorted(set(atomic_numbers)))
         if key not in self._selection_engines:
             parameters = _detach_tree(
-                {
-                    k: v
-                    for k, v in self._base_parameters.items()
-                    if k not in ("casci_info", "cvx_info")
-                }
+                {k: v for k, v in self._base_parameters.items() if k not in BLOCKS.values()}
             )
             parameters.update(elements=[0, *key], scf_backward=0, eig=True)
             self._selection_engines[key] = (parameters, self._ElectronicStructure(parameters))
@@ -366,7 +370,7 @@ class SeqmProvider(BaseProvider):
                 "seqm SCF for the pi active-space selection did not converge", retryable=False
             )
         mo_coefficients = result.mo_coeff.detach()
-        sizes = parse_active_indices(self._base_parameters["casci_info"], batch.nocc)
+        sizes = parse_active_indices(self._base_parameters[BLOCKS["casci"]], batch.nocc)
         sorted_numbers = [numbers[atom] for atom in order]
         position = {atom: slot for slot, atom in enumerate(order)}
         outputs = []
@@ -828,7 +832,7 @@ class SeqmProvider(BaseProvider):
         gap = exc_data.get("initial_orbital_gap")
         if gap is not None:
             value = float(gap[molecule])
-            limit = float(self._base_parameters["cvx_info"].get("c0_gap_warning", 0.2))
+            limit = float(self._base_parameters[BLOCKS["cvx"]].get("c0_gap_warning", 0.2))
             reasons.append(
                 f"guess-Fock HOMO-LUMO gap {value:.3f} eV"
                 + (
@@ -1013,9 +1017,6 @@ class SeqmProvider(BaseProvider):
         payload: dict[str, Any] = {
             "wavefunction": wavefunction,
             "geometry": request.geometry.detach().clone(),
-            "energies": energies.clone(),
-            "gradients": None if gradients is None else gradients.clone(),
-            "gradient_mask": None if gradient_mask is None else gradient_mask.clone(),
         }
         if density is not None and self.warm_start_density:
             payload["density"] = density.detach()
@@ -1140,12 +1141,12 @@ def _projection_change_note(change: dict[str, Any]) -> str:
         f"{change['to_n_proj']} at this step"
         + ("" if gap is None else f" (lambda_2 - lambda_1 = {gap:.3f} eV)")
         + ", which makes the CVX surfaces jump: project two vectors throughout "
-        "(cvx_info: {n_proj: 2} in the seqm settings) to keep them continuous"
+        "(cvx_ci: {n_proj: 2} in the seqm settings) to keep them continuous"
     )
 
 
 def _lowest_root_change(cvx_record: dict[str, Any] | None) -> dict[str, Any] | None:
-    """PySEQM re-selected the lowest orbital-Hessian roots of a warm start (cvx_info warm_root_check):
+    """PySEQM re-selected the lowest orbital-Hessian roots of a warm start (cvx_ci warm_root_check):
     the roots followed from the previous step were not the lowest any more, so the lowest mode changed
     since then. The surfaces stay those of the lowest roots; whether they jump is for the continuity
     gate to say."""
@@ -1166,7 +1167,7 @@ def _lowest_root_change_note(change: dict[str, Any]) -> str:
         "re-selected it"
         + ("" if gap is None else f"; lambda_2 - lambda_1 = {gap:.3f} eV")
         + "), so the CVX surfaces jump: project more vectors "
-        f"(cvx_info: {{n_proj: {int(change['n_proj'] or 1) + 1}}} in the seqm settings) to keep "
+        f"(cvx_ci: {{n_proj: {int(change['n_proj'] or 1) + 1}}} in the seqm settings) to keep "
         "them continuous"
     )
 
@@ -1209,51 +1210,67 @@ def _plain_data(value: Any) -> Any:
     return value
 
 
+# The excited-state block of PySEQM's parameters for each method this provider gives, and the
+# names PySEQM also accepts for one (its former names; ``excited_states`` with a ``method``).
+BLOCKS = {"casci": "casci", "cvx": "cvx_ci"}
+_FORMER_BLOCKS = {"casci_info": "casci", "cvx_info": "cvx"}
+_BLOCK_METHODS = {**{name: method for method, name in BLOCKS.items()}, **_FORMER_BLOCKS}
+_METHOD_NAMES = {"casci": "casci", "cvx": "cvx", "cvx-hf": "cvx"}
+
+
+def _enabled(block: Any) -> bool:
+    """As in PySEQM: a block is used unless it is None, False or has ``enable: false``."""
+    if block is None or block is False:
+        return False
+    return not (isinstance(block, Mapping) and not block.get("enable", True))
+
+
 def _native_parameters(parameters: Mapping[str, Any] | None, states: int) -> tuple[dict, str]:
-    """PySEQM's parameters with this setup's defaults, and the excited-state method they select."""
+    """PySEQM's parameters with this setup's defaults, and the excited-state method they select.
+
+    The method's block is returned under its name in `BLOCKS` (``casci`` or ``cvx_ci``), whichever
+    name PySEQM accepts it under was given; disabled blocks, which PySEQM ignores, are dropped.
+    """
     native = _plain_data(dict(parameters or {}))
     given = sorted(set(native) & set(_PROVIDER_SET))
     if given:
         raise ElectronicStructureError(
             f"seqm parameters: {given} are set by the provider per molecule", retryable=False
         )
-    # As in PySEQM, a block selects its method unless it is None, False or has enable: false.
-    present = [key for key in ("casci_info", "cvx_info", "excited_states") if key in native]
-    blocks = [
-        key
-        for key in present
-        if native[key] not in (None, False)
-        and not (isinstance(native[key], Mapping) and not native[key].get("enable", True))
-    ]
-    if len(blocks) > 1:
+    present = [name for name in ("excited_states", *_BLOCK_METHODS) if name in native]
+    enabled = [name for name in present if _enabled(native[name])]
+    if len(enabled) > 1:
         raise ElectronicStructureError(
-            f"seqm parameters: one enabled excited-state block, got {blocks}", retryable=False
+            f"seqm parameters: one enabled excited-state block, got {enabled}", retryable=False
         )
-    if not blocks and present:
+    if present and not enabled:
         raise ElectronicStructureError(
             f"seqm parameters: no enabled excited-state block ({present} are disabled)",
             retryable=False,
         )
-    if not blocks:
-        native["casci_info"] = {"enable": True}
-        blocks = ["casci_info"]
-    if blocks == ["excited_states"]:
-        block = dict(native.pop("excited_states"))
-        method = str(block.pop("method", "")).lower()
-        native[f"{method}_info"] = block
-    method = blocks[0][: -len("_info")] if blocks[0] != "excited_states" else method
-    if method not in {"casci", "cvx"}:
+    blocks = {name: native.pop(name) for name in present}
+    if not enabled:
+        method, block = "casci", {"enable": True}
+    else:
+        name = enabled[0]
+        block = dict(blocks[name]) if isinstance(blocks[name], Mapping) else {}
+        if name == "excited_states":
+            requested = str(block.pop("method", "cis")).lower()
+            method = _METHOD_NAMES.get(requested, requested)
+        else:
+            method = _BLOCK_METHODS[name]
+    if method not in BLOCKS:
         raise ElectronicStructureError(
             f"seqm provides CASCI and CVX states, got {method!r}", retryable=False
         )
-    block = native[f"{method}_info"]
     if block.get("n_states", states) != states:
         raise ElectronicStructureError(
-            f"seqm parameters: {method}_info n_states {block['n_states']} differs from the "
+            f"seqm parameters: {BLOCKS[method]} n_states {block['n_states']} differs from the "
             f"{states} states of electronic.states",
             retryable=False,
         )
     block["n_states"] = states
+    native[BLOCKS[method]] = block
     native.setdefault("method", "OM3")
     native.setdefault("scf_eps", 1.0e-10)
     # Damped linear mixing by default: PySEQM's accelerated converger [4, {}] was seen to land on
@@ -1311,7 +1328,7 @@ def legacy_settings(options: Mapping[str, Any], excited_method: str) -> tuple[di
             interface[key] = value
         else:
             raise ElectronicStructureError(f"unknown seqm provider option {key!r}", retryable=False)
-    parameters[f"{excited_method}_info"] = {"enable": True, **block}
+    parameters[BLOCKS[excited_method]] = {"enable": True, **block}
     return parameters, interface
 
 

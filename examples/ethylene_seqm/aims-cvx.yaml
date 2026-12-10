@@ -27,7 +27,7 @@ electronic:
     scf_converger: [0, 0.2]
     # PySEQM's CVX options (n_proj, gap_threshold, cold_overlap_iterations, warm_root_check, ...);
     # n_proj: 2 keeps the surfaces continuous where the lowest orbital-Hessian modes cross.
-    cvx_info:
+    cvx_ci:
       enable: true
 
 continuity:
@@ -38,8 +38,8 @@ dynamics:
   time_step: 20 au
   simulation_time: 400 au
   coupling_time_step: 5 au
-  min_time_step: 0.001220703125 au
-  minimum_nuclear_time_step: 0.625 au
+  min_coefficient_time_step: 0.001220703125 au
+  min_nuclear_time_step: 0.625 au
   coupling_mode: nac
   nac_gap_threshold: 0.0220495934
 

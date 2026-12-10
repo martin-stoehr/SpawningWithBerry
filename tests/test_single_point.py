@@ -23,9 +23,9 @@ SEQM = {
         "method": "OM3",
         "scf_eps": 1.0e-10,
         "scf_converger": [0, 0.2],
-        "casci_info": {"active_mo_indices": "homo:lumo", "mult_target": 1},
+        "casci": {"active_mo_indices": "homo:lumo", "mult_target": 1},
     },
-    "cvx": {"method": "OM3", "scf_eps": 1.0e-10, "scf_converger": [0, 0.2], "cvx_info": {}},
+    "cvx": {"method": "OM3", "scf_eps": 1.0e-10, "scf_converger": [0, 0.2], "cvx_ci": {}},
 }
 
 
@@ -56,7 +56,7 @@ def _standalone(parameters, xyz_text, states):
     species = torch.tensor([[numbers[rows[i][0]] for i in order]])
     xyz = torch.tensor([[[float(v) for v in rows[i][1:]] for i in order]], dtype=torch.float64)
     parameters = json.loads(json.dumps(parameters))
-    block = next(key for key in parameters if key.endswith("_info"))
+    block = next(key for key in parameters if key in ("casci", "cvx_ci"))
     parameters[block]["n_states"] = states
     parameters.update(
         elements=[0, 1, 6],

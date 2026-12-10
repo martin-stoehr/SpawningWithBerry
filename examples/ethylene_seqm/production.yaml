@@ -31,7 +31,7 @@ electronic:
     # Damped mixing stays on the lowest RHF solution of twisted ethylene; the default
     # accelerated converger (4) can land on a higher SCF solution there.
     scf_converger: [0, 0.2]
-    casci_info:
+    casci:
       enable: true
       active_mo_indices: homo:lumo
 
@@ -43,8 +43,8 @@ dynamics:
   time_step: 20 au
   simulation_time: 10335 au
   coupling_time_step: 5 au
-  min_time_step: 0.001220703125 au
-  minimum_nuclear_time_step: 0.625 au
+  min_coefficient_time_step: 0.001220703125 au
+  min_nuclear_time_step: 0.625 au
   coupling_mode: nac
   nac_gap_threshold: 0.0220495934
 

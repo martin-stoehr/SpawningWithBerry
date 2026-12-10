@@ -121,9 +121,9 @@ class ElectronicConfig:
     """The electronic-structure provider, configured as it would run on its own.
 
     ``settings`` are the provider's own (in the input under the provider's name, e.g. ``seqm:``),
-    and they select its method (seqm: the ``casci_info`` or ``cvx_info`` block);
+    and they select its method (seqm: the ``casci`` or ``cvx_ci`` block);
     ``interface`` are aims-berry's per-basis-function settings around it; ``workers`` evaluates
-    independent requests in parallel processes (PySCF)."""
+    independent requests in parallel processes (for providers without batched evaluation)."""
 
     provider: str = ""
     states: int = 1
@@ -168,8 +168,8 @@ class DynamicsConfig:
     time_step: float = dataclasses.field(default=1.0, metadata=_TIME)
     simulation_time: float = dataclasses.field(default=100.0, metadata=_TIME)
     coupling_time_step: float | None = dataclasses.field(default=None, metadata=_TIME)
-    min_time_step: float | None = dataclasses.field(default=None, metadata=_TIME)
-    minimum_nuclear_time_step: float | None = dataclasses.field(default=None, metadata=_TIME)
+    min_coefficient_time_step: float | None = dataclasses.field(default=None, metadata=_TIME)
+    min_nuclear_time_step: float | None = dataclasses.field(default=None, metadata=_TIME)
     adaptive_classical_timestep: bool = True
     nuclear_substepping: Literal["global", "tbf"] = "tbf"
     tbf_phase: Literal["frozen", "lagrangian"] = "lagrangian"
@@ -190,13 +190,14 @@ class DynamicsConfig:
             and not 0 < self.coupling_time_step <= self.time_step
         ):
             raise ConfigError("dynamics.coupling_time_step must be in (0, time_step]")
-        if self.min_time_step is not None and not 0 < self.min_time_step <= self.time_step:
-            raise ConfigError("dynamics.min_time_step must be in (0, time_step]")
-        if self.minimum_nuclear_time_step is not None:
+        floor = self.min_coefficient_time_step
+        if floor is not None and not 0 < floor <= self.time_step:
+            raise ConfigError("dynamics.min_coefficient_time_step must be in (0, time_step]")
+        if self.min_nuclear_time_step is not None:
             upper = self.coupling_time_step or self.time_step
-            if not 0 < self.minimum_nuclear_time_step <= upper:
+            if not 0 < self.min_nuclear_time_step <= upper:
                 raise ConfigError(
-                    "dynamics.minimum_nuclear_time_step must be in (0, coupling_time_step]"
+                    "dynamics.min_nuclear_time_step must be in (0, coupling_time_step]"
                 )
         _choice("dynamics.nuclear_substepping", self.nuclear_substepping, ("global", "tbf"))
         _choice("dynamics.tbf_phase", self.tbf_phase, ("frozen", "lagrangian"))
@@ -395,7 +396,7 @@ def _electronic_values(values: dict[str, Any]) -> dict[str, Any]:
     if "method" in values:
         raise ConfigError(
             "electronic.method: the provider's settings select the method, as for a standalone "
-            "run (seqm: a casci_info or cvx_info block in electronic.seqm; pyscf: method in "
+            "run (seqm: a casci or cvx_ci block in electronic.seqm; pyscf: method in "
             "electronic.pyscf)"
         )
     if provider and provider in values:
@@ -749,8 +750,8 @@ _LEGACY_FIELDS: dict[str, tuple[str, str]] = {
     "time_step": ("dynamics", "time_step"),
     "simulation_time": ("dynamics", "simulation_time"),
     "coupling_time_step": ("dynamics", "coupling_time_step"),
-    "min_time_step": ("dynamics", "min_time_step"),
-    "minimum_nuclear_time_step": ("dynamics", "minimum_nuclear_time_step"),
+    "min_time_step": ("dynamics", "min_coefficient_time_step"),
+    "minimum_nuclear_time_step": ("dynamics", "min_nuclear_time_step"),
     "adaptive_classical_timestep": ("dynamics", "adaptive_classical_timestep"),
     "nuclear_substepping": ("dynamics", "nuclear_substepping"),
     "tbf_phase": ("dynamics", "tbf_phase"),

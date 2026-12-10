@@ -1267,8 +1267,8 @@ class SimulationRunner:
 
     def _refined_nuclear_time_step(self, current: float) -> float | None:
         floor = (
-            self.config.dynamics.minimum_nuclear_time_step
-            if self.config.dynamics.minimum_nuclear_time_step is not None
+            self.config.dynamics.min_nuclear_time_step
+            if self.config.dynamics.min_nuclear_time_step is not None
             else self.config.dynamics.time_step / 32.0
         )
         candidate = max(0.5 * current, floor)
@@ -1554,7 +1554,7 @@ class SimulationRunner:
         All TBFs that still have to reach the outer endpoint are evaluated in one
         batch per pass.  A TBF whose trial substep fails a refinable electronic
         continuity check or the classical-energy gate halves only its own substep
-        (down to ``minimum_nuclear_time_step``) and retries from its last accepted
+        (down to ``dynamics.min_nuclear_time_step``) and retries from its last accepted
         state; the others continue.  Outer-step synchronization (centroids and the
         quantum step) is unchanged, so the endpoints agree with global refinement
         up to the integration error of the refined members.
@@ -1667,7 +1667,7 @@ class SimulationRunner:
                         threshold=regularization,
                         convergence_tolerance=self.config.energy.norm_tolerance,
                         norm_tolerance=min(self.config.energy.norm_tolerance, 1.0e-10),
-                        min_time_step=self.config.dynamics.min_time_step,
+                        min_time_step=self.config.dynamics.min_coefficient_time_step,
                         energy_reference=self._cayley_energy_reference(),
                         phases=phases,
                     )

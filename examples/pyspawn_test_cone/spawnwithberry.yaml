@@ -20,7 +20,7 @@ electronic:
 dynamics:
   time_step: 0.1 au
   simulation_time: 200.0 au
-  min_time_step: 0.0000244140625 au
+  min_coefficient_time_step: 0.0000244140625 au
   coupling_mode: npi
   quantum_integrator: cayley
   gaussian_widths: [6.0, 6.0, 6.0]

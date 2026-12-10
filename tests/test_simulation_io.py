@@ -288,7 +288,7 @@ def test_classical_energy_violation_retries_velocity_verlet_transactionally(tmp_
         dynamics=DynamicsConfig(
             nuclear_substepping="global",  # exercises whole-step refinement
             time_step=1.0,
-            minimum_nuclear_time_step=0.25,
+            min_nuclear_time_step=0.25,
             simulation_time=1.0,
         ),
         energy=EnergyConfig(
@@ -354,7 +354,7 @@ def test_classical_energy_adaptation_stops_with_diagnostic_at_floor(tmp_path):
         dynamics=DynamicsConfig(
             nuclear_substepping="global",  # exercises whole-step refinement
             time_step=1.0,
-            minimum_nuclear_time_step=0.5,
+            min_nuclear_time_step=0.5,
             simulation_time=1.0,
         ),
         energy=EnergyConfig(
@@ -992,7 +992,7 @@ def test_canonical_nuclear_step_selection_and_refinement(tmp_path):
         dynamics=DynamicsConfig(
             time_step=20.0,
             coupling_time_step=5.0,
-            minimum_nuclear_time_step=0.625,
+            min_nuclear_time_step=0.625,
             simulation_time=40.0,
             coupling_mode="nac",
         ),
@@ -1100,7 +1100,7 @@ def test_endpoint_energy_gradient_rejection_refines_complete_nuclear_interval(tm
             nuclear_substepping="global",  # exercises whole-step refinement
             time_step=20.0,
             coupling_time_step=5.0,
-            minimum_nuclear_time_step=0.625,
+            min_nuclear_time_step=0.625,
             simulation_time=20.0,
             coupling_mode="nac",
         ),
@@ -1171,7 +1171,7 @@ def test_spawn_child_backprop_refines_rejected_interval_transactionally(tmp_path
         dynamics=DynamicsConfig(
             time_step=2.0,
             coupling_time_step=2.0,
-            minimum_nuclear_time_step=1.0,
+            min_nuclear_time_step=1.0,
             simulation_time=4.0,
         ),
         spawning=SpawningConfig(
@@ -1222,7 +1222,7 @@ def test_endpoint_centroid_continuity_rejection_refines_complete_interval(tmp_pa
         dynamics=DynamicsConfig(
             time_step=2.0,
             coupling_time_step=2.0,
-            minimum_nuclear_time_step=1.0,
+            min_nuclear_time_step=1.0,
             simulation_time=2.0,
         ),
         spawning=SpawningConfig(

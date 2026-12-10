@@ -29,7 +29,7 @@ electronic:
   states: 3
   seqm:                         # the provider's own settings (PySEQM's seqm_parameters)
     method: OM3
-    cvx_info: {enable: true, n_proj: 2}
+    cvx_ci: {enable: true, n_proj: 2}
 
 continuity:
   energy_gradient_tolerance: 1.0e-4
@@ -125,7 +125,7 @@ strain are recorded as an `initial_condition` event (`events.jsonl`).
 
 The section is what running the provider standalone would take: `aims-berry single-point` builds
 the provider from it alone, and the provider's settings select its method as they would standalone
-(seqm: the `casci_info` or `cvx_info` block of PySEQM's parameters; pyscf: `method: sa_casscf`). For `seqm`
+(seqm: the `casci` or `cvx_ci` block of PySEQM's parameters; pyscf: `method: sa_casscf`). For `seqm`
 it gives exactly the energies and gradients of the same
 PySEQM calculation run directly. The settings are the provider's native ones (for `seqm`,
 PySEQM's `seqm_parameters`; for `pyscf`, `method`, `basis`, `scf_method`, `active_electrons`,
@@ -156,7 +156,7 @@ of each state with both gradients. A failed root or energy/gradient check refine
 step (see `dynamics.nuclear_substepping`); with `policy: record` every failure is an
 `electronic_continuity_warning` event instead. A failed energy/gradient check names what the
 provider saw change at that step: for CVX a change in the number of projected orbital-Hessian
-vectors or in the lowest mode, with the remedy (`cvx_info: {enable: true, n_proj: 2}`). A spawned child or a
+vectors or in the lowest mode, with the remedy (`cvx_ci: {enable: true, n_proj: 2}`). A spawned child or a
 new centroid pair starts from a relative's wavefunction, which is not its history: there is
 nothing to compare with at its first step.
 
@@ -167,8 +167,8 @@ nothing to compare with at its first step.
 | `time_step` | `1 au` | ordinary nuclear step |
 | `simulation_time` | `100 au` | end time |
 | `coupling_time_step` | `time_step` | nuclear step in an active spawning region |
-| `minimum_nuclear_time_step` | `time_step / 32` | floor of nuclear-step refinement |
-| `min_time_step` | none | floor of the coefficient-only substeps |
+| `min_nuclear_time_step` | `time_step / 32` | floor of nuclear-step refinement |
+| `min_coefficient_time_step` | `time_step / 4096` | floor of the coefficient-only substeps |
 | `nuclear_substepping` | `tbf` | `tbf` or `global` refinement of a rejected step |
 | `adaptive_classical_timestep` | `true` | refine on a failed classical-energy gate |
 | `tbf_phase` | `lagrangian` | `lagrangian` or `frozen` Gaussian phases |
@@ -180,8 +180,8 @@ nothing to compare with at its first step.
 | `device` | `cpu` | where the dynamical tensors live (`cpu`, `cuda`, `cuda:N`) |
 
 `time_step` is the ordinary nuclear step. `coupling_time_step` is used in an active spawning
-region, and `minimum_nuclear_time_step` is the hard floor for transactional energy-gate retries.
-`min_time_step` is separate: it controls coefficient-only substeps and never causes an extra
+region, and `min_nuclear_time_step` is the hard floor for transactional energy-gate retries.
+`min_coefficient_time_step` is separate: it controls coefficient-only substeps and never causes an extra
 electronic-structure call. `coupling_mode: auto` selects certified overlap/NPI transport when
 available, otherwise analytic NACs.
 
@@ -213,7 +213,7 @@ Spawned children inherit their parent's phase. Checkpoints written before `tbf_p
 `nuclear_substepping` chooses how a rejected velocity-Verlet step is refined. `global` restores
 the whole outer step and retries every TBF and the quantum step at half the nuclear step. `tbf`
 (default) keeps the outer step: every TBF that fails a refinable continuity check or the
-classical-energy gate halves only its own substep (down to `minimum_nuclear_time_step`) and
+classical-energy gate halves only its own substep (down to `min_nuclear_time_step`) and
 retries from its last accepted point, while all TBFs still short of the outer endpoint are
 evaluated together in one batched electronic call per pass. Centroids, coupling-region entry,
 and the quantum step remain synchronized at the outer step (their failures still refine
@@ -269,7 +269,7 @@ errors remain hard failures regardless of the energy policy.
 `classical_tolerance` imposes a per-TBF energy-drift gate. With
 `dynamics.adaptive_classical_timestep: true` and `classical_policy: error`, a rejected
 velocity-Verlet interval is restored transactionally and retried at half the nuclear step until
-it passes or reaches `dynamics.minimum_nuclear_time_step`. At the floor the run stops with the
+it passes or reaches `dynamics.min_nuclear_time_step`. At the floor the run stops with the
 original diagnostic; tolerances are never loosened. `classical_policy: record` records and
 continues without timestep refinement, while `adaptive_classical_timestep: false` restores
 immediate fail-fast behavior. The continuity checks and coupling-region entry also drive
@@ -385,12 +385,13 @@ suffix.
 | `hessian`, `hessian_units`, `temperature` | `initial_conditions.hessian`, `.hessian_units`, `.temperature` |
 | `wigner_min_wavenumber`, `max_initial_bond_strain` | `initial_conditions.min_wavenumber`, `.max_bond_strain` |
 | `provider`, `num_states`, `electronic_device` | `electronic.provider`, `.states`, `.device` |
-| `electronic_method` | seqm: the `casci_info` or `cvx_info` block; pyscf: `electronic.pyscf.method` (`sa_casscf`); others: ignored |
+| `electronic_method` | seqm: the `casci` or `cvx_ci` block; pyscf: `electronic.pyscf.method` (`sa_casscf`); others: ignored |
 | `provider_option electronic_workers N` | `electronic.workers` |
 | `provider_option NAME VALUE` | `electronic.<provider>.NAME` (seqm: see below) |
 | `scf_method`, `basis`, `active_electrons`, `active_orbitals`, `state_weights` | `electronic.pyscf.*` |
 | `provider_option ci_root_overlap_min`, `energy_gradient_consistency_tolerance`, `continuity_policy` | `continuity.ci_root_overlap_min`, `.energy_gradient_tolerance`, `.policy` |
-| `time_step`, `simulation_time`, `coupling_time_step`, `min_time_step`, `minimum_nuclear_time_step` | `dynamics.*` (same names) |
+| `time_step`, `simulation_time`, `coupling_time_step` | `dynamics.*` (same names) |
+| `min_time_step`, `minimum_nuclear_time_step` | `dynamics.min_coefficient_time_step`, `.min_nuclear_time_step` |
 | `adaptive_classical_timestep`, `nuclear_substepping`, `tbf_phase`, `quantum_integrator` | `dynamics.*` (same names) |
 | `coupling_mode`, `nac_gap_threshold`, `gaussian_widths`, `electronic_retries`, `device` | `dynamics.*` (same names) |
 | `spawn_strategy`, `spawn_momentum`, `spawn_metric`, `spawn_threshold`, `population_to_spawn` | `spawning.strategy`, `.momentum`, `.metric`, `.threshold`, `.population` |
@@ -406,6 +407,6 @@ suffix.
 
 The seqm provider options become PySEQM's own parameters: `method`, `scf_eps`, `scf_converger`
 (`0 0.2` becomes `[0, 0.2]`) and `scf_backward` as they are; `active_mo_indices` and `mult_target`
-in `casci_info`; `cvx_<key>` as `cvx_info[<key>]`; `fomo_kT KT` (and `fomo_smearing`) as
+in `casci`; `cvx_<key>` as `cvx_ci[<key>]`; `fomo_kT KT` (and `fomo_smearing`) as
 `occ_mode: 2, occ_kT: KT` (`smearing`). The aims-berry options (`state_tracking`, `warm_start`,
 `warm_start_density`, `active_space_*`) go to `electronic.interface`.

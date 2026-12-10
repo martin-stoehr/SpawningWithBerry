@@ -88,8 +88,8 @@ of one step are a single batched PySEQM calculation.
 
 The settings (`electronic.seqm`) are PySEQM's `seqm_parameters`, as for a standalone PySEQM
 run; `aims-berry single-point` gives exactly the energies and gradients of that run. The
-excited-state block selects the method: `casci_info` (default) or `cvx_info`, whose options
-PySEQM validates (e.g. `cvx_info: {enable: true, n_proj: 2}`). As in PySEQM, a block is used
+excited-state block selects the method: `casci` (default) or `cvx_ci`, whose options
+PySEQM validates (e.g. `cvx_ci: {enable: true, n_proj: 2}`). As in PySEQM, a block is used
 unless it has `enable: false`; the examples state `enable: true`. The provider adds what depends
 on the molecule (`elements`) and on the setup (`n_states` from `electronic.states`, which counts the ground
 state), and these defaults:
@@ -99,10 +99,10 @@ state), and these defaults:
 | `method` | `OM3` | semiempirical Hamiltonian |
 | `scf_eps` | `1e-10` | SCF convergence |
 | `scf_converger` | `[0, 0.2]` | PySEQM converger; `[0, ALPHA]` is damped mixing, `[4, {}]` the accelerated one |
-| `casci_info.active_mo_indices` | `homo:lumo` | CASCI active orbitals: `homo-x:lumo+y` window or explicit zero-based MO indices |
-| `casci_info.mult_target` | `1` | CASCI target multiplicity; other roots are rejected |
+| `casci.active_mo_indices` | `homo:lumo` | CASCI active orbitals: `homo-x:lumo+y` window or explicit zero-based MO indices |
+| `casci.mult_target` | `1` | CASCI target multiplicity; other roots are rejected |
 | `scf_backward` | `1` (CASCI) | PySEQM's SCF backward mode |
-| `cvx_info.gradients` | `analytic` | CVX gradients |
+| `cvx_ci.gradients` | `analytic` | CVX gradients |
 | `smearing` | `erfc` (with `occ_mode: 2`) | FOMO occupations: `occ_mode: 2`, `occ_kT` in eV |
 
 `electronic.interface` holds aims-berry's per-basis-function settings of the provider:
@@ -125,7 +125,7 @@ electronic:
   interface: {warm_start_density: false}
   seqm:
     method: OM3
-    cvx_info: {enable: true, n_proj: 2}
+    cvx_ci: {enable: true, n_proj: 2}
 ```
 
 The continuity checks (`continuity` section) are the driver's; the provider reports the root
@@ -157,23 +157,23 @@ distortions and the CVX energy follows. Near 90 deg twisted ethylene, a 0.02 A
 pyramidalization changes E0 by -0.04 eV at a gap of 0.12 eV and by -0.73 eV at
 0.006 eV, against about -0.01 eV from the geometry itself; at exactly 90 deg C0 is not
 unique, and the energy is 0.76 eV below the 89.99 deg value. PySEQM warns when the gap is
-below `cvx_info["c0_gap_warning"]` (0.2 eV) and reports it per molecule in
+below `cvx_ci["c0_gap_warning"]` (0.2 eV) and reports it per molecule in
 `exc_data["initial_orbital_gap"]`. A warm start does not help: it rotates C0 within
 its occupied and virtual blocks onto the previous C0, but cannot change the space C0 spans.
 
 CVX projects the lowest orbital-Hessian roots (one, or two while their gap is below
-`cvx_info["gap_threshold"]`). Every result records how its reference was found in
+`cvx_ci["gap_threshold"]`). Every result records how its reference was found in
 `metadata["cvx"]`: warm start, iterations, projected vectors, the projected and lowest Hessian
 eigenvalues, whether the lowest are projected, and whether PySEQM had to re-select them. A
 basis function's surfaces jump where these change between its steps; the provider reports
 both kinds with an event, and a failed energy/gradient check on such a step names the cause and
-the remedy (`cvx_info: {enable: true, n_proj: 2}`):
+the remedy (`cvx_ci: {enable: true, n_proj: 2}`):
 
 * `seqm_cvx_projection_change`: the number of projected vectors changed (1 -> 2 or back);
 * `seqm_cvx_lowest_root_change`: the roots followed from the previous step were not the lowest at
-  convergence, and PySEQM re-selected the lowest (`cvx_info["warm_root_check"]`, default `warn`).
+  convergence, and PySEQM re-selected the lowest (`cvx_ci["warm_root_check"]`, default `warn`).
 
-Cold starts (no history) follow the roots of C0 by overlap for `cvx_info["cold_overlap_iterations"]`
+Cold starts (no history) follow the roots of C0 by overlap for `cvx_ci["cold_overlap_iterations"]`
 (4) iterations and take the lowest from then on: the roots of C0 bear no relation to those at
 the solution.
 
@@ -249,5 +249,5 @@ electronic:
     active_space_rotation: avas
   seqm:
     method: OM3
-    casci_info: {enable: true, active_mo_indices: homo-2:lumo+2}   # size of the space: [6,6]
+    casci: {enable: true, active_mo_indices: homo-2:lumo+2}   # size of the space: [6,6]
 ```

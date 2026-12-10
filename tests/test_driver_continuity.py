@@ -31,7 +31,7 @@ def _config(tmp_path, time_step=4.0, **continuity):
         electronic=ElectronicConfig(provider="custom", states=1),
         continuity=ContinuityConfig(**continuity),
         dynamics=DynamicsConfig(
-            time_step=time_step, simulation_time=2 * time_step, minimum_nuclear_time_step=1.0
+            time_step=time_step, simulation_time=2 * time_step, min_nuclear_time_step=1.0
         ),
         spawning=SpawningConfig(threshold=1e9),
         output=OutputConfig(run_directory=tmp_path / "run"),

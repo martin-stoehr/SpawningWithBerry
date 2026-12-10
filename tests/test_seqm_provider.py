@@ -209,7 +209,7 @@ def test_screened_pairs_are_masked(provider):
 
 @pytest.fixture(scope="module")
 def cvx():
-    return SeqmProvider(states=3, parameters={"scf_converger": [4, {}], "cvx_info": {}})
+    return SeqmProvider(states=3, parameters={"scf_converger": [4, {}], "cvx_ci": {}})
 
 
 def test_cvx_gradients_warm_starts_and_batches(cvx):
@@ -305,27 +305,32 @@ def test_cvx_results_record_how_the_reference_was_found(cvx):
 
 def test_pyseqm_parameters_reach_pyseqm_unchanged():
     """The provider's parameters are PySEQM's own; it adds only elements and the number of states.
-    The keyword format's ``provider_option cvx_<key>`` are translated into ``cvx_info``."""
+    The keyword format's ``provider_option cvx_<key>`` are translated into ``cvx_ci``."""
     from aims_berry.electronic.seqm import legacy_settings
 
-    native = {"scf_converger": [4, {}], "cvx_info": {"n_proj": 2, "auto_n_proj": False}}
+    native = {"scf_converger": [4, {}], "cvx_ci": {"n_proj": 2, "auto_n_proj": False}}
     provider = SeqmProvider(states=3, parameters=native)
     parameters = provider.seqm_parameters([6, 6, 1, 1, 1, 1])
-    info = parameters["cvx_info"]
+    info = parameters["cvx_ci"]
     assert (info["n_proj"], info["auto_n_proj"], info["n_states"]) == (2, False, 3)
     assert parameters["scf_converger"] == [4, {}] and parameters["elements"] == [0, 1, 6]
     translated, interface = legacy_settings({"cvx_n_proj": 2, "warm_start": True}, "cvx")
-    assert translated == {"cvx_info": {"enable": True, "n_proj": 2}}
+    assert translated == {"cvx_ci": {"enable": True, "n_proj": 2}}
     assert interface == {"warm_start": True}
     with pytest.raises(ElectronicStructureError, match="n_states 2 differs"):
-        SeqmProvider(states=3, parameters={"cvx_info": {"n_states": 2}})
+        SeqmProvider(states=3, parameters={"cvx_ci": {"n_states": 2}})
     with pytest.raises(ElectronicStructureError, match="one enabled excited-state block"):
-        SeqmProvider(states=3, parameters={"cvx_info": {}, "casci_info": {}})
+        SeqmProvider(states=3, parameters={"cvx_ci": {}, "casci": {}})
+    # PySEQM's former names select the same block, and so does excited_states with a method.
+    for former in ({"cvx_info": {"n_proj": 2}}, {"excited_states": {"method": "cvx", "n_proj": 2}}):
+        named = SeqmProvider(states=3, parameters=former)
+        assert named.excited_method == "cvx" and named._base_parameters["cvx_ci"]["n_proj"] == 2
+        assert not {"cvx_info", "excited_states"} & set(named._base_parameters)
     # As in PySEQM, a disabled block does not select its method.
-    disabled = {"cvx_info": {"enable": False}, "casci_info": {"enable": True}}
+    disabled = {"cvx_ci": {"enable": False}, "casci": {"enable": True}}
     assert SeqmProvider(states=3, parameters=disabled).excited_method == "casci"
     with pytest.raises(ElectronicStructureError, match="no enabled excited-state block"):
-        SeqmProvider(states=3, parameters={"cvx_info": {"enable": False}})
+        SeqmProvider(states=3, parameters={"cvx_ci": {"enable": False}})
     with pytest.raises(ElectronicStructureError, match="unknown settings"):
         SeqmProvider(states=3, interface={"warm_starts": True})
     result = provider.evaluate(_request(_distorted(seed=11, scale=0.05)))
@@ -337,7 +342,7 @@ def test_a_reselected_lowest_cvx_root_is_an_event(cvx):
     (warm_root_check), and the provider reports it with a hint for a failed continuity check."""
     geometry = _distorted(seed=11, scale=0.05)
     two = SeqmProvider(
-        states=3, parameters={"scf_converger": [4, {}], "cvx_info": {"n_proj": 2}}
+        states=3, parameters={"scf_converger": [4, {}], "cvx_ci": {"n_proj": 2}}
     ).evaluate(_request(geometry))
     warm = dict(two.wavefunction.payload["warm_start"])
     second = torch.zeros_like(warm["r"])

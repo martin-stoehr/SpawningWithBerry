@@ -546,9 +546,6 @@ class PySCFProvider(BaseProvider):
             "ci": ordered_ci,
             "molecule": molecule,
             "geometry": request.geometry.copy(),
-            "energies": ordered_energies.copy(),
-            "gradients": None if gradients is None else gradients.copy(),
-            "gradient_mask": None if gradient_mask is None else gradient_mask.copy(),
         }
         self._states[identifier] = payload
         result = ElectronicStructureResult(
@@ -611,15 +608,6 @@ class PySCFProvider(BaseProvider):
                 ci=ci,
                 geometry=state["geometry"],
                 molecule_dump=np.asarray(molecule_dump),
-                energies=state.get("energies", np.asarray([])),
-                gradients=(
-                    state["gradients"] if state.get("gradients") is not None else np.asarray([])
-                ),
-                gradient_mask=(
-                    state["gradient_mask"]
-                    if state.get("gradient_mask") is not None
-                    else np.asarray([])
-                ),
             )
             manifest[identifier] = filename
         (directory / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
@@ -643,17 +631,6 @@ class PySCFProvider(BaseProvider):
                 "ci": list(archive["ci"]),
                 "geometry": archive["geometry"],
                 "molecule": gto.loads(molecule_dump) if gto is not None and molecule_dump else None,
-                "energies": archive["energies"]
-                if "energies" in archive and archive["energies"].size
-                else None,
-                "gradients": archive["gradients"]
-                if "gradients" in archive and archive["gradients"].size
-                else None,
-                "gradient_mask": (
-                    archive["gradient_mask"]
-                    if "gradient_mask" in archive and archive["gradient_mask"].size
-                    else None
-                ),
             }
 
 
