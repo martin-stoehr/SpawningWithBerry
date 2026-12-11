@@ -711,6 +711,8 @@ class SeqmProvider(BaseProvider):
         call_seconds = time.perf_counter() - started
 
         exc = result.exc_data
+        # Which part did not converge: PySEQM's flag is the SCF's OR an unconverged required CI root.
+        convergence = {key: (result.results or {}).get(key) for key in _CONVERGENCE_KEYS}
         energies_ev = exc["total_energy"][:, :nstate].detach()
         energies = energies_ev / HARTREE_EV
         inverse = torch.empty_like(order_t)
@@ -814,6 +816,7 @@ class SeqmProvider(BaseProvider):
                         None if state_order_host is None else state_order_host[molecule],
                         active_space[molecule],
                         warm_start is not None,
+                        convergence,
                     )
                 )
             except ElectronicStructureError as molecule_error:
@@ -821,10 +824,18 @@ class SeqmProvider(BaseProvider):
         return outputs
 
     def _convergence_failure(
-        self, exc_data: dict[str, Any], molecule: int, warm_started: bool = False
+        self,
+        exc_data: dict[str, Any],
+        molecule: int,
+        warm_started: bool = False,
+        convergence: dict[str, Any] | None = None,
     ) -> str:
         """What did not converge for `molecule`.  CVX runs no SCF (C0 comes from the guess Fock
-        matrix): its flag covers the CVX-HF reference optimization and the final CVX states."""
+        matrix): its flag covers the CVX-HF reference optimization and the final CVX states.
+        For CASCI the flag is the SCF's or that of a required CI root (`convergence`: PySEQM's
+        ``scf_not_converged`` and ``ci_*`` results)."""
+        if self.excited_method == "casci":
+            return self._casci_convergence_failure(convergence or {}, molecule)
         if self.excited_method != "cvx":
             return "seqm SCF did not converge"
         reasons = []
@@ -854,6 +865,32 @@ class SeqmProvider(BaseProvider):
                 )
             )
         return "seqm CVX did not converge: " + ("; ".join(reasons) or "no failure flag reported")
+
+    def _casci_convergence_failure(self, convergence: dict[str, Any], molecule: int) -> str:
+        """The SCF, or which required CASCI roots, did not converge (with their residuals)."""
+        scf = convergence.get("scf_not_converged")
+        if scf is None:  # a PySEQM without the separate flags
+            return "seqm SCF or CASCI did not converge"
+        if bool(torch.as_tensor(scf).reshape(-1)[molecule]):
+            return "seqm SCF did not converge"
+        flags = convergence.get("ci_not_converged")
+        if flags is None:
+            return "seqm CASCI did not converge (the SCF converged)"
+        failed = torch.as_tensor(flags)[molecule].bool().cpu()
+        required = convergence.get("ci_required_roots")
+        if required is not None:
+            failed &= torch.as_tensor(required).bool().cpu()
+        roots = torch.nonzero(failed).flatten().tolist()
+        detail = ""
+        residuals = convergence.get("ci_residuals")
+        if residuals is not None and roots:
+            row = torch.as_tensor(residuals)[molecule].cpu()
+            values = ", ".join(f"{float(row[root]):.1e}" for root in roots)
+            tol = float(self._base_parameters[BLOCKS["casci"]].get("davidson_tol", 1.0e-9))
+            detail = f" (squared residuals {values}, davidson_tol {tol:g})"
+        return (
+            f"seqm CASCI roots {roots} (energy order) did not converge{detail}; the SCF converged"
+        )
 
     def _warm_payload(self, request: ElectronicStructureRequest) -> dict[str, Any] | None:
         """The PySEQM warm start of a request: that of its own previous step or, for a basis
@@ -951,11 +988,13 @@ class SeqmProvider(BaseProvider):
         state_order: list[int] | None = None,
         active_space: dict[str, Any] | None = None,
         warm_started: bool = False,
+        convergence: dict[str, Any] | None = None,
     ) -> ElectronicStructureResult:
         nstate = len(request.states)
         if not converged:
             raise ElectronicStructureError(
-                self._convergence_failure(exc_data, molecule, warm_started), retryable=False
+                self._convergence_failure(exc_data, molecule, warm_started, convergence),
+                retryable=False,
             )
         if (
             multiplicities is not None
@@ -1078,6 +1117,15 @@ class SeqmProvider(BaseProvider):
                 "timings": {"scf_seconds": timing["call_seconds"] / timing["batch_size"]},
             },
         ).validate(request)
+
+
+_CONVERGENCE_KEYS = (
+    "scf_not_converged",
+    "ci_not_converged",
+    "ci_not_converged_required",
+    "ci_residuals",
+    "ci_required_roots",
+)
 
 
 def _cvx_diagnostics(exc_data: dict[str, Any], molecule: int, warm_started: bool) -> dict[str, Any]:
