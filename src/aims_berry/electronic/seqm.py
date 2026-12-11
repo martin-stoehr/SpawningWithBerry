@@ -219,6 +219,16 @@ class SeqmProvider(BaseProvider):
                 "seqm active_space_rotation needs CASCI with state_tracking (no fomo_kT)",
                 retryable=False,
             )
+        if self.active_space_rotation == "avas":
+            from seqm.tracking import fragment_reference
+
+            if not hasattr(fragment_reference, "transport_p_shells"):  # pragma: no cover
+                raise ElectronicStructureError(
+                    "seqm active_space_rotation avas: this PySEQM matches the tracked reference "
+                    "without carrying it to the current geometry, which is not rotationally "
+                    "invariant and keeps the molecule from twisting; update PySEQM",
+                    retryable=False,
+                )
         self._selection_engines: dict[tuple[int, ...], tuple[dict[str, Any], Any]] = {}
         self._hessians: dict[bytes, torch.Tensor] = {}  # S0 Hessians by molecule and geometry
         seqm, ElectronicStructure, *_ = _imports()

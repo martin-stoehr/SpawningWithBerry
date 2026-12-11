@@ -8,7 +8,9 @@ of the calculation:
 
 * every pi atom gets a local p_perp axis, the normal of the plane through its three
   bonded neighbours, which stays well defined however the molecule is twisted
-  (a best-fit plane through a twisted fragment does not);
+  (a best-fit plane through a twisted fragment does not); an atom that has momentarily
+  two neighbours (a stretched bond) uses the plane through itself and them, and one with
+  more than three the best-fit plane through them;
 * the pi weight of MO ``i`` is ``sum_A (n_A . c_p(A, i))^2`` over the pi atoms
   ``A``, with ``c_p(A, i)`` the (px, py, pz) coefficients of atom ``A``.  This is a
   population because NDDO methods treat the AO basis as orthonormal (ZDO), so
@@ -40,21 +42,34 @@ def default_pi_atoms(atomic_numbers: Sequence[int], neighbours: list[list[int]])
 def pi_axes(
     coordinates: np.ndarray, neighbours: list[list[int]], pi_atoms: Sequence[int]
 ) -> np.ndarray:
-    """Unit p_perp axis of each pi atom: the normal of its three neighbours' plane."""
+    """Unit p_perp axis of each pi atom (the sign is arbitrary).
+
+    Three bonded neighbours: the normal of their plane (the usual trigonal atom, also when
+    pyramidalized). Two, e.g. while a bond is stretched past the bonding distance: the normal
+    of the plane through the atom and both. More than three, e.g. at a close contact: the
+    normal of the best-fit plane through the neighbours.
+    """
     xyz = np.asarray(coordinates, dtype=float)
     axes = []
     for atom in pi_atoms:
-        bonded = neighbours[atom]
-        if len(bonded) != 3:
+        bonded = list(neighbours[atom])
+        if len(bonded) < 2:
             raise ValueError(
-                f"pi atom {atom} has {len(bonded)} bonded neighbours; the local pi axis "
-                "needs exactly three"
+                f"pi atom {atom} has {len(bonded)} bonded neighbour(s); the local pi axis "
+                "needs at least two"
             )
-        a, b, c = xyz[bonded]
-        normal = np.cross(b - a, c - a)
+        if len(bonded) == 2:
+            first, second = xyz[bonded] - xyz[atom]
+            normal = np.cross(first, second)
+        elif len(bonded) == 3:
+            a, b, c = xyz[bonded]
+            normal = np.cross(b - a, c - a)
+        else:
+            points = xyz[bonded] - xyz[bonded].mean(axis=0)
+            normal = np.linalg.svd(points)[2][-1]
         norm = np.linalg.norm(normal)
         if norm < 1.0e-8:
-            raise ValueError(f"the neighbours of pi atom {atom} are collinear")
+            raise ValueError(f"the bonds of pi atom {atom} are collinear")
         axes.append(normal / norm)
     return np.array(axes).reshape(-1, 3)
 
