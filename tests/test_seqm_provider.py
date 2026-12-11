@@ -285,6 +285,36 @@ def test_cvx_convergence_failures_say_what_failed(cvx):
     assert "in 100 iterations, started from the previous step's solution" in warm
 
 
+def test_casci_convergence_failures_tell_the_scf_from_the_ci():
+    """PySEQM's CASCI flag is the SCF's OR an unconverged required CI root; the error says which."""
+    unreachable = SeqmProvider(
+        states=3,
+        parameters={
+            "scf_eps": 1e-12,
+            "casci": {"active_mo_indices": "homo-1:lumo+1", "davidson_tol": 1e-40},
+        },
+    )
+    with pytest.raises(ElectronicStructureError) as failure:
+        unreachable.evaluate(_request(_distorted()))
+    message = str(failure.value)
+    assert message.startswith("seqm CASCI roots [0, 1, 2] (energy order) did not converge")
+    assert "davidson_tol 1e-40" in message and message.endswith("the SCF converged")
+    assert not failure.value.retryable
+
+    flags = {
+        "scf_not_converged": torch.tensor([False, True]),
+        "ci_not_converged": torch.tensor([[False, True, True, True], [True, True, True, True]]),
+        "ci_required_roots": torch.tensor([True, True, True, False]),  # one buffer root
+        "ci_residuals": torch.tensor([[1e-12, 2e-8, 3e-7, 1.0], [1.0, 1.0, 1.0, 1.0]]),
+    }
+    ci = unreachable._convergence_failure({}, 0, convergence=flags)
+    assert ci.startswith("seqm CASCI roots [1, 2] (energy order)") and "2.0e-08, 3.0e-07" in ci
+    assert unreachable._convergence_failure({}, 1, convergence=flags) == (
+        "seqm SCF did not converge"
+    )
+    assert "SCF or CASCI" in unreachable._convergence_failure({}, 0, convergence={})
+
+
 def test_cvx_results_record_how_the_reference_was_found(cvx):
     """Per evaluation: warm start or not, iterations, projected and lowest orbital-Hessian roots."""
     geometry = _distorted(seed=11, scale=0.05)
