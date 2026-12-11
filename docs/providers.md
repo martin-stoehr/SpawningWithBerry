@@ -200,7 +200,8 @@ not a contiguous frontier block (pi orbitals interleaved with sigma orbitals, as
 polyenes and protonated Schiff bases). `active_space_selection: pi` chooses the space
 at the TBF's own geometry instead: one extra SCF (same reference as the CASCI call)
 gives the canonical MOs, each pi atom gets a local p_perp axis (the normal of its
-three neighbours' plane, well defined however the molecule twists), and the
+three neighbours' plane, well defined however the molecule twists; with two neighbours,
+e.g. while a hot C-H bond is stretched, the plane through the atom and them), and the
 `n_occ`/`n_virt` MOs of largest pi population are selected, with `n_occ`/`n_virt`
 taken from `active_mo_indices` (e.g. `homo-2:lumo+2` for a [6,6] space). With
 `active_space_rotation: avas` the seed is instead the `n_occ`/`n_virt` rotations of
@@ -227,9 +228,12 @@ include the motion of the active/inactive boundary). The surface then follows th
 reference smoothly (curvature 0.05 Eh/bohr^2, frequencies as RHF). Gradients and
 NACs agree with finite differences, and because the rotation never mixes occupied
 and virtual orbitals, the reference determinant and electron counts are untouched.
-The reference is expressed in the global Cartesian p-orbital frame and renewed
-every step, so the energy is rotation-invariant only up to the rotation within one
-step.
+The reference is renewed every step and carried to the current geometry before it
+is matched: PySEQM rotates each atom's p shell with that atom's bonds, so the surface
+is invariant under rigid motion and follows a torsion atom by atom. (Matched in the
+laboratory axes instead, as before PySEQM had this transport, the space kept the old p
+directions by mixing in sigma orbitals: PSB3 turned by 90 deg gained 10 eV on S1, and
+twisting trajectories were held planar. The provider refuses AVAS with such a PySEQM.)
 
 `SeqmProvider.seqm_parameters(atomic_numbers, around=result)` returns the PySEQM
 settings with `result`'s active space pinned the same way, for preparatory PySEQM

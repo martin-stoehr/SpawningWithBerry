@@ -59,6 +59,25 @@ def test_pi_weights_obey_the_sum_rule_for_any_orthonormal_mos():
     assert np.all(weights >= 0)
 
 
+def test_pi_axes_with_two_or_more_than_three_neighbours():
+    """PSB3 lies in the yz plane, so every pi axis is +-x: also for C5 with one hydrogen too far
+    away to count as bonded (two neighbours) or with an extra close contact (four)."""
+    neighbours = bonded_neighbours(NUMBERS, PLANAR_ANGSTROM)
+    assert sorted(neighbours[5]) == [4, 12, 13]
+    for bonded in ([4, 12], [4, 12, 13, 11]):
+        changed = [list(n) for n in neighbours]
+        changed[5] = bonded
+        (axis,) = pi_axes(PLANAR_ANGSTROM, changed, [5])
+        np.testing.assert_allclose(np.abs(axis), [1.0, 0.0, 0.0], atol=1e-5)
+    lonely = [list(n) for n in neighbours]
+    lonely[5] = [4]
+    with pytest.raises(ValueError, match="at least two"):
+        pi_axes(PLANAR_ANGSTROM, lonely, [5])
+    line = np.array([[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [-1.4, 0.0, 0.0]])
+    with pytest.raises(ValueError, match="collinear"):
+        pi_axes(line, [[1, 2], [0], [0]], [0])
+
+
 def test_avas_pi_orbitals_capture_at_least_the_best_canonical_pi_weight():
     neighbours = bonded_neighbours(NUMBERS, PLANAR_ANGSTROM)
     pi_atoms = default_pi_atoms(NUMBERS, neighbours)
@@ -151,6 +170,20 @@ def test_pi_selection_finds_the_noncontiguous_pi_space():
     # and not the contiguous frontier window of the same size
     window = _provider().evaluate(_request(PLANAR))
     assert window.metadata["active_space"]["active_mo_indices"] == [13, 14, 15, 16, 17, 18]
+
+
+def test_pi_selection_with_a_stretched_bond():
+    """A hot C5-H bond stretched past the bonding distance leaves C5 two neighbours (seen in a
+    PSB3 trajectory); the pi selection uses the plane through C5 and them."""
+    stretched = PLANAR_ANGSTROM.copy()
+    bond = stretched[13] - stretched[5]
+    stretched[13] = stretched[5] + bond * 1.5 / np.linalg.norm(bond)
+    assert len(bonded_neighbours(NUMBERS, stretched)[5]) == 2
+    provider = _provider(active_space_selection="pi", active_space_pi_atoms=[0, 1, 2, 3, 4, 5])
+    result = provider.evaluate(_request(stretched * BOHR_PER_ANGSTROM))
+    space = result.metadata["active_space"]
+    assert space["source"] == "pi_selection" and len(space["active_mo_indices"]) == 6
+    assert min(space["selection"]["pi_weights"]) > 0.5
 
 
 def test_explicit_index_list_applies_to_every_molecule_of_a_batch():
