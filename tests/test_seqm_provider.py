@@ -307,6 +307,7 @@ def test_cvx_doubles_phases_tracking_and_checkpoints(tmp_path):
     """CVX with window doubles: root phases include the doubles, the tracking reference reuses the
     payload wavefunction (stored once), and both survive a checkpoint round trip."""
     from seqm.tracking.wavefunction_overlaps import state_overlaps
+
     from aims_berry.electronic.seqm import _phase_wavefunction
 
     parameters = {"scf_converger": [4, {}], "cvx_ci": {"doubles": True, "doubles_window": [1, 1]}}
@@ -315,7 +316,9 @@ def test_cvx_doubles_phases_tracking_and_checkpoints(tmp_path):
     first = provider.evaluate(_request(geometry))
     payload = first.wavefunction.payload
     wavefunction = payload["wavefunction"]
-    assert wavefunction["doubles"] is not None and payload["state_reference"]["wavefunction"] is None
+    assert (
+        wavefunction["doubles"] is not None and payload["state_reference"]["wavefunction"] is None
+    )
     signs = torch.tensor([1.0, -1.0, -1.0], dtype=wavefunction["weights"].dtype)
     flipped = _phase_wavefunction(wavefunction, signs)
     assert torch.allclose(
@@ -329,9 +332,7 @@ def test_cvx_doubles_phases_tracking_and_checkpoints(tmp_path):
     fresh = SeqmProvider(states=3, parameters=parameters)
     fresh.load_state(tmp_path, metadata)
     continued = fresh.evaluate(
-        _request(
-            geometry + 4e-3, previous=WavefunctionState(tracked.wavefunction.identifier)
-        )
+        _request(geometry + 4e-3, previous=WavefunctionState(tracked.wavefunction.identifier))
     )
     assert min(continued.metadata["ci_root_diagonal_overlaps"]) > 0.99
     for bra, ket in ((0, 1), (0, 2), (1, 2)):
