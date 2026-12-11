@@ -110,7 +110,10 @@ A single particle in a model potential has no rigid-body motion to remove, and a
 coordinates are sampled. The sample is checked before any dynamics: if a bond of the reference
 geometry changes by more than `max_bond_strain`, the run stops with an error naming the bond, its
 lengths and the lowest sampled modes. The sampled modes, the excluded ones and the largest bond
-strain are recorded as an `initial_condition` event (`events.jsonl`).
+strain are recorded as an `initial_condition` event (`events.jsonl`). The normal modes are taken in a
+basis fixed by the Hessian alone (signs, and the basis of a degenerate eigenspace), so a seed gives the
+same sample on every machine; before this, the eigensolver's arbitrary signs made the sample of a seed
+depend on the LAPACK build.
 
 ## `electronic`
 
