@@ -303,6 +303,42 @@ def test_cvx_results_record_how_the_reference_was_found(cvx):
     json.dumps(second.metadata["cvx"])  # stored with the run's history
 
 
+def test_cvx_doubles_phases_tracking_and_checkpoints(tmp_path):
+    """CVX with window doubles: root phases include the doubles, the tracking reference reuses the
+    payload wavefunction (stored once), and both survive a checkpoint round trip."""
+    from seqm.tracking.wavefunction_overlaps import state_overlaps
+    from aims_berry.electronic.seqm import _phase_wavefunction
+
+    parameters = {"scf_converger": [4, {}], "cvx_ci": {"doubles": True, "doubles_window": [1, 1]}}
+    provider = SeqmProvider(states=3, parameters=parameters)
+    geometry = _distorted(seed=11, scale=0.05)
+    first = provider.evaluate(_request(geometry))
+    payload = first.wavefunction.payload
+    wavefunction = payload["wavefunction"]
+    assert wavefunction["doubles"] is not None and payload["state_reference"]["wavefunction"] is None
+    signs = torch.tensor([1.0, -1.0, -1.0], dtype=wavefunction["weights"].dtype)
+    flipped = _phase_wavefunction(wavefunction, signs)
+    assert torch.allclose(
+        state_overlaps([wavefunction], [flipped])[0], torch.diag(signs), atol=1e-10, rtol=0
+    )
+    tracked = provider.evaluate(_request(geometry + 2e-3, previous=first.wavefunction))
+    assert min(tracked.metadata["ci_root_diagonal_overlaps"]) > 0.99
+    assert tracked.metadata["tracked_state_order"] == [0, 1, 2]
+    provider.set_checkpoint_references(frozenset({tracked.wavefunction.identifier}))
+    metadata = provider.dump_state(tmp_path)
+    fresh = SeqmProvider(states=3, parameters=parameters)
+    fresh.load_state(tmp_path, metadata)
+    continued = fresh.evaluate(
+        _request(
+            geometry + 4e-3, previous=WavefunctionState(tracked.wavefunction.identifier)
+        )
+    )
+    assert min(continued.metadata["ci_root_diagonal_overlaps"]) > 0.99
+    for bra, ket in ((0, 1), (0, 2), (1, 2)):
+        before, after = tracked.nacs[bra, ket].real, continued.nacs[bra, ket].real
+        assert float(torch.sum(before * after)) > 0
+
+
 def test_pyseqm_parameters_reach_pyseqm_unchanged():
     """The provider's parameters are PySEQM's own; it adds only elements and the number of states.
     The keyword format's ``provider_option cvx_<key>`` are translated into ``cvx_ci``."""

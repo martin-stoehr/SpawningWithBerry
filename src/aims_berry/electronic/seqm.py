@@ -617,8 +617,9 @@ class SeqmProvider(BaseProvider):
             # on the engine, so omitting it would reuse the previous call's references.
             references = []
             for slot, (payload, request) in enumerate(zip(previous, requests)):
-                if payload is not None and payload.get("state_reference"):
-                    references.append(payload["state_reference"])
+                reference = _payload_reference(payload)
+                if reference is not None:
+                    references.append(reference)
                     sources[slot] = "previous"
                     continue
                 # No history of its own: start from a relative's tracked space
@@ -626,8 +627,9 @@ class SeqmProvider(BaseProvider):
                 seed = (
                     None if request.previous is not None else self._previous_payload(request.seed)
                 )
-                if seed is not None and seed.get("state_reference"):
-                    references.append(_detach_tree(seed["state_reference"], device))
+                reference = _payload_reference(seed)
+                if reference is not None:
+                    references.append(_detach_tree(reference, device))
                     sources[slot] = "seed"
                 else:
                     references.append(False)
@@ -1023,7 +1025,7 @@ class SeqmProvider(BaseProvider):
         if warm:
             payload["warm_start"] = warm
         if state_reference is not None:
-            payload["state_reference"] = state_reference
+            payload["state_reference"] = _stored_reference(state_reference)
         if cvx_record is not None:
             payload["cvx_n_proj"] = cvx_record["n_proj"]
         self._states[identifier] = payload
@@ -1183,7 +1185,29 @@ def _phase_wavefunction(wavefunction: dict[str, Any], phases: torch.Tensor) -> d
         signs = phases[:count].to(wavefunction["weights"].dtype)
         phased["weights"] = wavefunction["weights"] * signs
         phased["amplitudes"] = wavefunction["amplitudes"] * signs[:, None, None]
+        if wavefunction.get("doubles") is not None:  # CVX window doubles
+            doubles = wavefunction["doubles"]
+            phased["doubles"] = {**doubles, "psi": doubles["psi"] * signs[:, None]}
     return phased
+
+
+def _stored_reference(reference: dict[str, Any]) -> dict[str, Any]:
+    """A PySEQM state reference as stored in a step's payload.  CVX and CIS references track by
+    overlap with the wavefunction of their states, which the payload already holds (with this
+    provider's root phases): it is stored once, as the payload's ``wavefunction``."""
+    if "wavefunction" in reference:
+        return {**reference, "wavefunction": None}
+    return reference
+
+
+def _payload_reference(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The PySEQM state reference of a stored payload (see `_stored_reference`), or None."""
+    reference = None if payload is None else payload.get("state_reference")
+    if not reference:
+        return None
+    if "wavefunction" in reference and reference["wavefunction"] is None:
+        return {**reference, "wavefunction": payload["wavefunction"]}
+    return reference
 
 
 INTERFACE_KEYS = frozenset(
