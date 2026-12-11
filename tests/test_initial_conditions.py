@@ -15,6 +15,7 @@ from aims_berry.config import (
 from aims_berry.electronic.base import ElectronicProperties
 from aims_berry.geometry import (
     InitialConditionError,
+    canonical_modes,
     largest_bond_strain,
     masses_and_widths,
     read_hessian,
@@ -131,6 +132,49 @@ def _runner(tmp_path, hessian, **initial_conditions):
         return {"energies": np.zeros(1), "gradients": np.zeros((1, natom, 3))}
 
     return SimulationRunner(config, CallableProvider(flat))
+
+
+def test_canonical_modes_do_not_depend_on_the_eigensolver():
+    """Signs, and the basis within a degenerate eigenspace, are fixed by the matrix alone."""
+    rng = np.random.default_rng(5)
+    q, _ = np.linalg.qr(rng.normal(size=(6, 6)))
+    curvatures = np.array([0.1, 0.3, 0.3, 0.5, 0.9, 0.9])  # two degenerate pairs
+    canonical = canonical_modes(curvatures, q)
+    flipped = q * np.array([-1, 1, -1, -1, 1, -1])
+    turn = np.array([[np.cos(0.7), -np.sin(0.7)], [np.sin(0.7), np.cos(0.7)]])
+    flipped[:, 1:3] = flipped[:, 1:3] @ turn
+    flipped[:, 4:6] = flipped[:, 4:6] @ turn.T
+    np.testing.assert_allclose(canonical_modes(curvatures, flipped), canonical, atol=1e-12)
+    np.testing.assert_allclose(canonical.T @ canonical, np.eye(6), atol=1e-12)
+    # the same spaces: each pair still spans the eigenspace it came from
+    np.testing.assert_allclose(
+        canonical[:, 1:3] @ canonical[:, 1:3].T, q[:, 1:3] @ q[:, 1:3].T, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("model", ["water", "isotropic particle"])
+def test_a_seed_gives_one_sample_whatever_the_eigensolver_returns(model, monkeypatch):
+    """The Wigner sample of a seed is reproducible across machines (LAPACK builds may return any
+    eigenvector signs and any basis of a degenerate eigenspace)."""
+    if model == "water":
+        geometry, masses, hessian = WATER, water_masses(), WATER_HESSIAN
+    else:  # one particle in an isotropic well: a three-fold degenerate eigenspace
+        geometry, masses, hessian = np.zeros((1, 3)), np.full(3, 1836.0), 0.2 * np.eye(3)
+    reference = sample_wigner(geometry, masses, hessian, np.random.default_rng(11), 300.0)
+    eigh = np.linalg.eigh
+    turn, _ = np.linalg.qr(np.random.default_rng(2).normal(size=(3, 3)))
+
+    def other_lapack(matrix):
+        values, vectors = eigh(matrix)
+        vectors = -vectors  # every sign flipped
+        if model != "water":
+            vectors = vectors @ turn  # another basis of the degenerate space
+        return values, vectors
+
+    monkeypatch.setattr(np.linalg, "eigh", other_lapack)
+    other = sample_wigner(geometry, masses, hessian, np.random.default_rng(11), 300.0)
+    np.testing.assert_allclose(other.positions, reference.positions, atol=1e-12)
+    np.testing.assert_allclose(other.momenta, reference.momenta, atol=1e-12)
 
 
 def test_initial_condition_is_logged(tmp_path):

@@ -194,6 +194,39 @@ def rigid_body_basis(geometry: np.ndarray, masses_flat: np.ndarray) -> np.ndarra
     return basis[:, singular > 1.0e-8 * singular[0]]  # a linear molecule has one rotation fewer
 
 
+def canonical_modes(
+    curvatures: np.ndarray, vectors: np.ndarray, degeneracy: float = 1.0e-10
+) -> np.ndarray:
+    """Eigenvectors ``vectors`` (columns, ascending ``curvatures``) in a basis fixed by the matrix
+    alone, so that a seed gives the same sample on every machine.
+
+    An eigensolver returns each eigenvector up to its sign, and a degenerate eigenspace in any
+    orthonormal basis; which one depends on the LAPACK build. A Wigner sample draws its normal
+    coordinates along these vectors, so the same random numbers gave different initial
+    conditions on different machines. Here each set of equal eigenvalues (within ``degeneracy``
+    times the largest magnitude; most often a single mode) is rotated onto the orthonormal basis
+    of its space closest to fixed reference vectors: the polar factor of ``V^T W``, for ``W`` the
+    columns of a fixed generic matrix (PCG64 seed 0, portable). For one mode this is the sign
+    for which ``v . w > 0``.
+    """
+    n = vectors.shape[0]
+    reference = np.random.Generator(np.random.PCG64(0)).normal(size=(n, vectors.shape[1]))
+    scale = max(float(np.max(np.abs(curvatures))), 1.0e-300)
+    canonical = vectors.copy()
+    start = 0
+    while start < len(curvatures):
+        stop = start + 1
+        while (
+            stop < len(curvatures) and curvatures[stop] - curvatures[stop - 1] <= degeneracy * scale
+        ):
+            stop += 1
+        block = vectors[:, start:stop]
+        u, _, vt = np.linalg.svd(block.T @ reference[:, start:stop])
+        canonical[:, start:stop] = block @ (u @ vt)
+        start = stop
+    return canonical
+
+
 @dataclasses.dataclass(frozen=True)
 class WignerSample:
     """A Wigner initial condition (bohr, atomic-unit momenta) and the modes it was drawn from."""
@@ -222,6 +255,7 @@ def sample_wigner(
     numerical Hessian (a few cm^-1) is sampled as a vibration of enormous amplitude, and a linearized
     rotation of order one radian stretches every bond perpendicular to its axis.  A single particle (a
     model in its own coordinates) has no rigid-body motion to remove; all three coordinates are sampled.
+    The modes are in the basis `canonical_modes` fixes, so a seed gives the same sample everywhere.
     """
     natom = geometry.size // 3
     inv_sqrt_m = 1.0 / np.sqrt(masses_flat)
@@ -233,7 +267,7 @@ def sample_wigner(
     else:
         internal = np.eye(geometry.size)
     curvatures, vectors = np.linalg.eigh(internal.T @ mass_weighted @ internal)
-    modes = internal @ vectors
+    modes = canonical_modes(curvatures, internal @ vectors)
     wavenumbers = np.sign(curvatures) * np.sqrt(np.abs(curvatures)) * HARTREE_TO_WAVENUMBER
     keep = wavenumbers > min_wavenumber
     if not np.any(keep):
