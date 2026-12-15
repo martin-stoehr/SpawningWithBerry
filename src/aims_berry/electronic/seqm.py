@@ -219,6 +219,35 @@ class SeqmProvider(BaseProvider):
                 "seqm active_space_rotation needs CASCI with state_tracking (no fomo_kT)",
                 retryable=False,
             )
+        # What the AVAS rotation matches.  ``tracked``: the previous step's active space (or the
+        # pi selection of a basis function without history).  ``pi_axes``: the local p_pi axes
+        # of ``active_space_pi_atoms`` at the current geometry, so the space depends on the
+        # geometry alone (no drift along the path); only the CI roots are tracked.
+        self.active_space_target = str(self.options.get("active_space_target", "tracked")).lower()
+        if self.active_space_target not in {"tracked", "pi_axes"}:
+            raise ElectronicStructureError(
+                "seqm active_space_target must be 'tracked' or 'pi_axes'", retryable=False
+            )
+        if self.active_space_target == "pi_axes" and (
+            self.active_space_rotation != "avas" or self.pi_atoms is None
+        ):
+            raise ElectronicStructureError(
+                "seqm active_space_target pi_axes needs active_space_rotation avas and "
+                "active_space_pi_atoms as atom indices",
+                retryable=False,
+            )
+        # Soft energy window of the AVAS rotation (eV; PySEQM's avas_energy_width): keeps the
+        # space near the Fermi level, where plain AVAS can pull in deep orbitals.
+        window = self.options.get("active_space_window")
+        self.active_space_window = None if window is None else float(window)
+        if self.active_space_window is not None and (
+            self.active_space_window <= 0.0 or self.active_space_rotation != "avas"
+        ):
+            raise ElectronicStructureError(
+                "seqm active_space_window needs active_space_rotation avas and a positive "
+                "width (eV)",
+                retryable=False,
+            )
         if self.active_space_rotation == "avas":
             from seqm.tracking import fragment_reference
 
@@ -306,6 +335,11 @@ class SeqmProvider(BaseProvider):
         """
         parameters = _detach_tree(self._base_parameters)
         parameters["elements"] = [0, *sorted({int(z) for z in atomic_numbers})]
+        if self.active_space_target == "pi_axes":
+            parameters[BLOCKS["casci"]]["state_reference"] = [
+                self._pi_axes_reference(tuple(int(z) for z in atomic_numbers))
+            ]
+            return parameters
         if around is not None:
             payload = self._previous_payload(around.wavefunction) or {}
             reference = payload.get("state_reference")
@@ -319,7 +353,7 @@ class SeqmProvider(BaseProvider):
                 "n_active_occupied": int(reference["n_active_occupied"]),
             }
             if self.active_space_rotation == "avas":
-                pinned.update(active_space_rotation=True, avas_response=True)
+                pinned.update(self._avas_flags())
             parameters[BLOCKS["casci"]]["state_reference"] = [pinned]
         return parameters
 
@@ -333,6 +367,36 @@ class SeqmProvider(BaseProvider):
             parameters.update(elements=[0, *key], scf_backward=0, eig=True)
             self._selection_engines[key] = (parameters, self._ElectronicStructure(parameters))
         return self._selection_engines[key]
+
+    def _avas_flags(self) -> dict[str, Any]:
+        flags: dict[str, Any] = {"active_space_rotation": True, "avas_response": True}
+        if self.active_space_window is not None:
+            flags["avas_energy_width"] = self.active_space_window
+        return flags
+
+    def _pi_axes_reference(self, numbers: tuple[int, ...]) -> dict[str, Any]:
+        """The ``pi_axes`` target: the local p_pi axes of the pi atoms, evaluated by PySEQM at
+        each geometry (atoms in PySEQM's order, descending atomic number)."""
+        from seqm.cas import parse_active_indices
+        from seqm.tracking import p_pi_reference
+
+        order = sorted(range(len(numbers)), key=lambda atom: (-numbers[atom], atom))
+        position = {atom: slot for slot, atom in enumerate(order)}
+        atoms = sorted(position[atom] for atom in self.pi_atoms)
+        tore = self._constants_on(torch.device("cpu")).tore
+        nocc = int(sum(float(tore[z]) for z in numbers) - self.charge) // 2
+        sizes = parse_active_indices(self._base_parameters[BLOCKS["casci"]], torch.tensor([nocc]))
+        n_occupied = int((sizes < nocc).sum())
+        everything = range(len(numbers))
+        return {
+            "C_active": lambda m: p_pi_reference(
+                m.species[0], m.coordinates[0], atoms=atoms, fragment=everything
+            ),
+            "reference_space": True,
+            "n_active_orbitals": int(sizes.shape[-1]),
+            "n_active_occupied": n_occupied,
+            **self._avas_flags(),
+        }
 
     def _pi_selection(
         self,
@@ -643,7 +707,21 @@ class SeqmProvider(BaseProvider):
                     sources[slot] = "seed"
                 else:
                     references.append(False)
-            if self.active_space_selection == "pi":
+            if self.active_space_target == "pi_axes":
+                # The target replaces the stored active space; the CI part stays for the root
+                # tracking, with the orbitals its vectors refer to.
+                target = self._pi_axes_reference(numbers)
+                for slot, value in enumerate(references):
+                    if value is False:
+                        references[slot] = target
+                        sources[slot] = "pi_axes"
+                    else:
+                        references[slot] = {
+                            **value,
+                            "C_active_ci": value.get("C_active_ci", value["C_active"]),
+                            **target,
+                        }
+            elif self.active_space_selection == "pi":
                 unseeded = [slot for slot, value in enumerate(references) if value is False]
                 if unseeded:
                     for slot, (reference, selection) in zip(
@@ -657,9 +735,7 @@ class SeqmProvider(BaseProvider):
                 # Tracked members match their reference space by block rotation
                 # (stored references are left untouched).
                 references = [
-                    value
-                    if value is False
-                    else {**value, "active_space_rotation": True, "avas_response": True}
+                    value if value is False else {**value, **self._avas_flags()}
                     for value in references
                 ]
             if self.excited_method == "cvx" and not all(references):
@@ -1278,6 +1354,8 @@ INTERFACE_KEYS = frozenset(
         "active_space_pi_ranking",
         "active_space_pi_min_weight",
         "active_space_rotation",
+        "active_space_target",
+        "active_space_window",
     }
 )
 _PROVIDER_SET = ("elements",)  # per molecule

@@ -117,6 +117,8 @@ state), and these defaults:
 | `active_space_pi_ranking` | `weight` | `weight`: strongest pi character (complete pi spaces); `frontier`: pi MOs nearest the Fermi level |
 | `active_space_pi_min_weight` | `0.5` | pi-weight threshold of the `frontier` ranking |
 | `active_space_rotation` | `none` | `avas`: active orbitals are the block rotation best matching the tracked space (differentiable), not canonical MOs |
+| `active_space_target` | `tracked` | what `avas` matches: the previous step's space, or `pi_axes`, the local p_pi axes of `active_space_pi_atoms` at each geometry (only the roots are tracked) |
+| `active_space_window` | none | soft energy window of `avas`, eV (PySEQM's `avas_energy_width`) |
 
 ```yaml
 electronic:
@@ -235,9 +237,23 @@ laboratory axes instead, as before PySEQM had this transport, the space kept the
 directions by mixing in sigma orbitals: PSB3 turned by 90 deg gained 10 eV on S1, and
 twisting trajectories were held planar. The provider refuses AVAS with such a PySEQM.)
 
+Two limits of this tracked AVAS showed in twisting PSB3. AVAS takes the most pi-like
+rotation of the *whole* occupied and virtual blocks, which at twisted geometries pulls in
+orbitals far from the Fermi level: the S1/S0 intersection of OM3/CASCI(6,6) (0.01 eV with
+the top-6 canonical pi MOs) lay at 0.96 eV. And the tracked space drifts away from the one
+selected afresh at the same geometry, then snaps back, which shows as energy jumps.
+`active_space_window` weights each canonical orbital's overlap by
+`exp(-((e - e_F)/w)^2 / 2)` before the rotation; near-degenerate orbitals get nearly equal
+weights, so the surface stays as smooth as plain AVAS (w = 5 eV: full pi [6,6] at the
+Franck-Condon point, intersection at 0.04 eV). `active_space_target: pi_axes` matches the
+local p_pi axes of the pi atoms at each geometry instead of the previous step's space, so
+the space is a function of the geometry alone; the CI roots are still tracked. Both are in
+the forces.
+
 `SeqmProvider.seqm_parameters(atomic_numbers, around=result)` returns the PySEQM
-settings with `result`'s active space pinned the same way, for preparatory PySEQM
-calculations (optimization, Hessian) on the dynamics' surface.
+settings with `result`'s active space pinned the same way (with `pi_axes`, the target
+itself; no `around` needed), for preparatory PySEQM calculations (optimization, Hessian)
+on the dynamics' surface.
 
 ```yaml
 system:
@@ -249,9 +265,12 @@ electronic:
   states: 3
   interface:
     active_space_selection: pi
-    active_space_pi_atoms: [0, 1, 2, 3, 4, 5]   # or auto
+    active_space_pi_atoms: [0, 1, 2, 3, 4, 5]   # or auto (not with pi_axes)
     active_space_rotation: avas
+    active_space_target: pi_axes
+    active_space_window: 5.0
   seqm:
     method: OM3
+    scf_converger: [4, {fallback: true}]   # DIIS, linear mixing where it stalls
     casci: {enable: true, active_mo_indices: homo-2:lumo+2}   # size of the space: [6,6]
 ```

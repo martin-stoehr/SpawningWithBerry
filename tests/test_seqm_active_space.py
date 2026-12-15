@@ -21,7 +21,11 @@ from aims_berry.electronic.active_space import (
     pi_weights,
     select_pi_space,
 )
-from aims_berry.electronic.base import ElectronicProperties, ElectronicStructureRequest
+from aims_berry.electronic.base import (
+    ElectronicProperties,
+    ElectronicStructureError,
+    ElectronicStructureRequest,
+)
 
 ATOMS = ("N", "C", "C", "C", "C", "C", "H", "H", "H", "H", "H", "H", "H", "H")
 NUMBERS = (7, 6, 6, 6, 6, 6, 1, 1, 1, 1, 1, 1, 1, 1)
@@ -339,3 +343,88 @@ def test_pinned_reference_reproduces_the_provider_surface():
         tracked.energies.cpu().numpy(),
         atol=1e-9,
     )
+
+
+def _pi_axes_provider(**interface):
+    return _provider(
+        active_space_rotation="avas",
+        active_space_target="pi_axes",
+        active_space_pi_atoms=[0, 1, 2, 3, 4, 5],
+        active_space_window=5.0,
+        **interface,
+    )
+
+
+def test_pi_axes_target_depends_on_the_geometry_alone():
+    provider = _pi_axes_provider()
+    start = provider.evaluate(_request(PLANAR))
+    assert start.metadata["active_space"]["source"] == "pi_axes"
+    point = _twisted(30.0)
+    tracked = provider.evaluate(_request(point, previous=start.wavefunction))
+    fresh = provider.evaluate(_request(point))
+    assert tracked.metadata["active_space"]["source"] == "previous"
+    assert tracked.metadata["ci_root_diagonal_overlaps"] is not None  # the roots stay tracked
+    np.testing.assert_allclose(tracked.energies.cpu(), fresh.energies.cpu(), atol=1e-9)
+
+
+def test_pi_axes_target_with_a_window_has_the_exact_gradient():
+    provider = _pi_axes_provider()
+    geometry = _twisted(60.0) + 0.03 * np.random.default_rng(3).normal(size=PLANAR.shape)
+    centre = provider.evaluate(_request(geometry))
+    direction = np.random.default_rng(8).normal(size=PLANAR.shape)
+    direction /= np.linalg.norm(direction)
+    step = 1.0e-3
+    plus, minus = (
+        provider.evaluate(
+            _request(geometry + sign * step * direction, previous=centre.wavefunction)
+        )
+        for sign in (1.0, -1.0)
+    )
+    numeric = float(plus.energies[1] - minus.energies[1]) / (2 * step)
+    analytic = float(np.einsum("ax,ax->", centre.gradients[1].cpu().numpy(), direction))
+    assert analytic == pytest.approx(numeric, abs=5e-6)
+
+
+def test_pi_axes_target_in_the_pinned_parameters():
+    from seqm.ElectronicStructure import ElectronicStructure
+    from seqm.Molecule import Molecule
+    from seqm.seqm_functions.constants import Constants
+
+    provider = _pi_axes_provider()
+    point = _twisted(45.0)
+    expected = provider.evaluate(_request(point))
+    parameters = provider.seqm_parameters(NUMBERS)
+    reference = parameters["casci"]["state_reference"][0]
+    assert callable(reference["C_active"]) and reference["avas_energy_width"] == 5.0
+    molecule = Molecule(
+        Constants(),
+        parameters,
+        torch.tensor(point / BOHR_PER_ANGSTROM)[None],
+        torch.tensor(NUMBERS)[None],
+        charges=1,
+        mult=1,
+    )
+    energies = ElectronicStructure(parameters).compute(molecule, forces=False)
+    np.testing.assert_allclose(
+        energies.exc_data["total_energy"][0, :3].cpu().numpy() / HARTREE_EV,
+        expected.energies.cpu().numpy(),
+        atol=1e-9,
+    )
+
+
+@pytest.mark.parametrize(
+    ("interface", "message"),
+    [
+        ({"active_space_target": "pi_axes", "active_space_pi_atoms": [0, 1]}, "pi_axes needs"),
+        (
+            {"active_space_target": "pi_axes", "active_space_rotation": "avas"},
+            "pi_axes needs",
+        ),
+        ({"active_space_target": "fresh"}, "must be 'tracked' or 'pi_axes'"),
+        ({"active_space_window": 5.0}, "active_space_window needs"),
+        ({"active_space_window": -1.0, "active_space_rotation": "avas"}, "active_space_window"),
+    ],
+)
+def test_active_space_target_and_window_are_validated(interface, message):
+    with pytest.raises(ElectronicStructureError, match=message):
+        _provider(**interface)
