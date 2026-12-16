@@ -278,7 +278,8 @@ it passes or reaches `dynamics.min_nuclear_time_step`. At the floor the run stop
 original diagnostic; tolerances are never loosened. `classical_policy: record` records and
 continues without timestep refinement, while `adaptive_classical_timestep: false` restores
 immediate fail-fast behavior. The continuity checks and coupling-region entry also drive
-transactional nuclear-step refinement. `classical_numerical_margin` never changes or recenters
+transactional nuclear-step refinement. After an accepted refined step the next step may be at
+most twice as long, so the step grows back to the regular one by doubling. `classical_numerical_margin` never changes or recenters
 the recorded raw energy.
 
 Every committed frame stores the provider-returned absolute energy of every electronic state for

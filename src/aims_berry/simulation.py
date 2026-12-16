@@ -1257,13 +1257,30 @@ class SimulationRunner:
         return f"{float(value):.12f}"
 
     def _nuclear_time_step(self, target_time: float) -> float:
-        key = self._time_key(self.state.quantum_time)
-        forced = self.forced_nuclear_time_steps.get(key)
+        """Step from the current time: the regular step, or a shorter forced one."""
         coupling_dt = self.config.dynamics.coupling_time_step or self.config.dynamics.time_step
-        selected = forced or (
-            coupling_dt if self._coupling_region_active() else self.config.dynamics.time_step
-        )
+        selected = coupling_dt if self._coupling_region_active() else self.config.dynamics.time_step
+        forced = self.forced_nuclear_time_steps.get(self._time_key(self.state.quantum_time))
+        if forced is not None:
+            selected = min(selected, forced)
         return min(float(selected), target_time - self.state.quantum_time)
+
+    def _grow_nuclear_time_step(self, start_time: float) -> None:
+        """After an accepted refined step, allow twice that step from the new time.
+
+        A refined step thus grows back to the regular step by doubling instead
+        of retrying the regular step at every time behind a sharp feature.
+        """
+        forced = self.forced_nuclear_time_steps.get(self._time_key(start_time))
+        if forced is None:
+            return
+        grown = 2.0 * forced
+        if grown >= self.config.dynamics.time_step - 1.0e-15:
+            return
+        key = self._time_key(self.state.quantum_time)
+        self.forced_nuclear_time_steps[key] = min(
+            grown, self.forced_nuclear_time_steps.get(key, grown)
+        )
 
     def _refined_nuclear_time_step(self, current: float) -> float | None:
         floor = (
@@ -2495,6 +2512,7 @@ class SimulationRunner:
             self.centroid_cache.clear()
             self._evaluate_missing_trajectories()
 
+            start_time = self.state.quantum_time
             dt = self._nuclear_time_step(target_time)
             start_in_coupling = self._coupling_region_active()
             start_matrices = self.state.matrices or self._build_matrices(dt)
@@ -2660,6 +2678,7 @@ class SimulationRunner:
                         self.quantum_energy_reference,
                     ),
                 )
+            self._grow_nuclear_time_step(start_time)
             self.previous_step_start_snapshot = self.active_step_snapshot
             self.active_step_snapshot = None
             if not self._in_replay:

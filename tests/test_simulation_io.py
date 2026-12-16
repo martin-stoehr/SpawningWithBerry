@@ -382,6 +382,39 @@ def test_unconverged_quantum_step_refines_nuclear_step(tmp_path, monkeypatch):
     runner.close()
 
 
+def test_refined_step_grows_back_by_doubling(tmp_path, monkeypatch):
+    import aims_berry.simulation as simulation
+
+    solve = simulation.adaptive_cayley_step
+    runner = None
+
+    def capped(amplitudes, start, end, dt, **options):
+        # The quantum solve runs at the end of the step: fail steps longer than
+        # 0.25 au that start before t = 0.5.
+        result = solve(amplitudes, start, end, dt, **options)
+        if dt > 0.25 + 1.0e-12 and runner.state.quantum_time - dt < 0.5 - 1.0e-12:
+            raise QuantumPropagationError("adaptive quantum propagation failed: test", result)
+        return result
+
+    monkeypatch.setattr(simulation, "adaptive_cayley_step", capped)
+    config = _quantum_refinement_config(tmp_path, 0.25).with_changes(
+        dynamics={"simulation_time": 2.0}
+    )
+    runner = SimulationRunner(config, CallableProvider(flat_provider))
+    result = runner.propagate()
+    refinements = [
+        (e["time"], e["from_dt"], e["to_dt"])
+        for e in result.events
+        if e.get("kind") == "nuclear_step_refinement"
+    ]
+    # Only one rejection at t = 0.25: the step resumes from 0.5, not from 1.0.
+    assert refinements == [(0.0, 1.0, 0.5), (0.0, 0.5, 0.25), (0.25, 0.5, 0.25)]
+    with h5py.File(result.history) as handle:
+        steps = [handle["steps"][k].attrs["nuclear_time_step"] for k in sorted(handle["steps"])[1:]]
+    assert steps == pytest.approx([0.25, 0.25, 0.5, 1.0])
+    runner.close()
+
+
 def test_unconverged_quantum_step_at_floor_raises(tmp_path, monkeypatch):
     _unconverged_above(monkeypatch, 0.25)
     runner = SimulationRunner(
