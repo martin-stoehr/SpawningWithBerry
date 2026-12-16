@@ -25,6 +25,7 @@ from aims_berry.config import (
     SystemConfig,
 )
 from aims_berry.core import MatrixSet
+from aims_berry.dynamics import QuantumPropagationError
 from aims_berry.electronic.base import (
     ElectronicProperties,
     ElectronicStructureError,
@@ -332,6 +333,62 @@ def test_classical_energy_violation_retries_velocity_verlet_transactionally(tmp_
     assert absolute[0, 2] == pytest.approx(0.5)
     assert absolute[-1, -2] == pytest.approx(0.5)
     assert absolute[-1, -1] == pytest.approx(absolute[-1, -3] - 0.5)
+    runner.close()
+
+
+def _unconverged_above(monkeypatch, limit):
+    """Make the coefficient solve fail for nuclear steps longer than ``limit``."""
+    import aims_berry.simulation as simulation
+
+    solve = simulation.adaptive_cayley_step
+
+    def capped(amplitudes, start, end, dt, **options):
+        result = solve(amplitudes, start, end, dt, **options)
+        if dt > limit + 1.0e-12:
+            raise QuantumPropagationError("adaptive quantum propagation failed: test", result)
+        return result
+
+    monkeypatch.setattr(simulation, "adaptive_cayley_step", capped)
+
+
+def _quantum_refinement_config(tmp_path, floor):
+    xyz = tmp_path / "h.xyz"
+    xyz.write_text("1\nquantum refinement\nH 1 0 0\n")
+    return SimulationConfig(
+        system=SystemConfig(geometry=xyz, units="bohr"),
+        initial_conditions=InitialConditionsConfig(state=0),
+        electronic=ElectronicConfig(provider="custom", states=1),
+        dynamics=DynamicsConfig(
+            nuclear_substepping="global",
+            time_step=1.0,
+            min_nuclear_time_step=floor,
+            simulation_time=1.0,
+        ),
+        output=OutputConfig(run_directory=tmp_path / "run"),
+    )
+
+
+def test_unconverged_quantum_step_refines_nuclear_step(tmp_path, monkeypatch):
+    _unconverged_above(monkeypatch, 0.25)
+    runner = SimulationRunner(
+        _quantum_refinement_config(tmp_path, 0.25), CallableProvider(flat_provider)
+    )
+    result = runner.propagate(stop_after_step=1)
+    refinements = [e for e in result.events if e.get("kind") == "nuclear_step_refinement"]
+    assert [(e["from_dt"], e["to_dt"]) for e in refinements] == [(1.0, 0.5), (0.5, 0.25)]
+    assert all("adaptive quantum propagation failed" in e["reason"] for e in refinements)
+    assert result.state.quantum_time == pytest.approx(0.25)
+    assert runner.last_quantum_diagnostics["quantum_converged"] == 1
+    runner.close()
+
+
+def test_unconverged_quantum_step_at_floor_raises(tmp_path, monkeypatch):
+    _unconverged_above(monkeypatch, 0.25)
+    runner = SimulationRunner(
+        _quantum_refinement_config(tmp_path, 0.5), CallableProvider(flat_provider)
+    )
+    with pytest.raises(QuantumPropagationError):
+        runner.propagate(stop_after_step=1)
     runner.close()
 
 

@@ -2616,7 +2616,13 @@ class SimulationRunner:
                     ),
                 )
             except RuntimeError as exc:
-                if "energy violation" in str(exc) and self._retry_nuclear_step(
+                # A quantum energy violation or a coefficient solve that does not
+                # converge within the substep floor (a sharp coupling peak across
+                # the interval) rejects the whole nuclear step.
+                refinable = isinstance(exc, QuantumPropagationError) or (
+                    "energy violation" in str(exc)
+                )
+                if refinable and self._retry_nuclear_step(
                     self.active_step_snapshot, dt, str(exc)
                 ):
                     continue

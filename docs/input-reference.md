@@ -193,7 +193,9 @@ research ODE path. The Cayley integrator gates the raw endpoint metric norm and 
 unchanged. Accepted coefficients are never rescaled. The adaptive map takes the endpoint-metric
 polar factor of the linear Cayley propagator, enforcing the TDSE's metric-unitary structure for
 every coefficient vector rather than normalizing a particular state. A material cumulative norm
-drift remains a hard failure.
+drift remains a hard failure. A coefficient solve that has not converged at
+`min_coefficient_time_step`, typically a sharp coupling peak near an intersection, rejects the
+nuclear step, which is retried at half the length down to `min_nuclear_time_step`.
 
 `tbf_phase` sets the phase gamma of each frozen Gaussian
 `g = prod (2a/pi)^(1/4) exp(-a(x-R)^2 + ip(x-R) + i gamma/ndof)`. `frozen` keeps gamma fixed, so
