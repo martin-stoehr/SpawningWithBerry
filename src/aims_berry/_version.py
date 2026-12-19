@@ -9,8 +9,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.3.1"
-__release_date__ = "2026-08-25"
+__version__ = "0.4.0"
+__release_date__ = "2026-12-19"
 
 # Build systems may replace these values or set the matching environment
 # variables when producing an archive without its Git metadata.
