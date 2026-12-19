@@ -8,7 +8,15 @@ evaluates the waiting electronic-structure requests of all ICs in one batched ca
     python pyseqm_run_ensemble.py --seeds 87062:87094            # 32 ICs
     python pyseqm_run_ensemble.py --seeds 87062:87070 --transport threads
     python pyseqm_run_ensemble.py --seeds 87062:87094 --cpu-workers 8 --server-threads 4
-    python pyseqm_run_ensemble.py --seeds 87062:87094 --restart  # resume every IC
+    python pyseqm_run_ensemble.py --seeds 87062:87094 --memory-limit "20 GB"
+    python pyseqm_run_ensemble.py --seeds 87062:87094 --restart  # continue every IC
+    python pyseqm_run_ensemble.py --seeds 87062:87094 --restart --failed fresh
+
+Restarts (``--restart``) continue each IC from its checkpoint.  ICs that failed, or have no
+checkpoint (killed before the first one, or seeds new to the ensemble), stay failed unless
+``--failed resume`` (continue them from their last checkpoint, e.g. after a GPU failure that hit
+every IC) or ``--failed fresh`` (start them over; the old run directory is kept as
+``seed-<seed>.failed-N``).  Raise ``--simulation-time`` to extend finished ICs.
 
 Transports (``--transport``):
 - ``processes`` (default when PySEQM runs on the GPU): the ICs run as threads inside
@@ -61,7 +69,16 @@ def parse_arguments(argv=None):
     parser.add_argument("--cpu-workers", type=int, help="worker processes (default: up to 16)")
     parser.add_argument("--member-threads", type=int, default=1, help="threads per worker")
     parser.add_argument("--server-threads", type=int, default=4, help="threads of PySEQM's process")
-    parser.add_argument("--restart", action="store_true", help="resume every IC's checkpoint")
+    parser.add_argument("--restart", action="store_true", help="continue every IC's checkpoint")
+    parser.add_argument(
+        "--failed",
+        choices=("keep", "resume", "fresh"),
+        default="keep",
+        help="with --restart: what to do with ICs that failed or have no checkpoint",
+    )
+    parser.add_argument(
+        "--memory-limit", help="GPU memory per PySEQM call ('20 GB', or a fraction such as 0.8)"
+    )
     return parser.parse_args(argv)
 
 
@@ -72,7 +89,11 @@ def main(argv=None) -> int:
     dynamics = {"device": "cpu"}
     if args.simulation_time is not None:
         dynamics["simulation_time"] = args.simulation_time
-    base = base.with_changes(dynamics=dynamics, electronic={"device": args.electronic_device})
+    electronic = {"device": args.electronic_device}
+    if args.memory_limit is not None:
+        limit = args.memory_limit
+        electronic["memory_limit"] = float(limit) if limit.replace(".", "", 1).isdigit() else limit
+    base = base.with_changes(dynamics=dynamics, electronic=electronic)
     seeds = parse_seeds(args.seeds)
     configs = member_configs(base, seeds, root=args.run_root)
 
@@ -83,18 +104,21 @@ def main(argv=None) -> int:
         transport=args.transport,
         max_wait=args.max_wait,
         restart=args.restart,
+        failed=args.failed,
         cpu_workers=args.cpu_workers,
         member_threads=args.member_threads,
         server_threads=args.server_threads,
     )
 
-    for seed, value in zip(seeds, outcome.results):
+    plan = outcome.restart_plan or ("new",) * len(seeds)
+    for seed, action, value in zip(seeds, plan, outcome.results):
+        label = f"seed {seed}" + ("" if action == "new" else f" [{action}]")
         if isinstance(value, BaseException):
-            print(f"seed {seed}: FAILED: {value}")
+            print(f"{label}: FAILED: {value}")
         else:
             state = value.state
             print(
-                f"seed {seed}: t = {state.quantum_time:.1f} au, {len(state.trajectories)} TBFs, "
+                f"{label}: t = {state.quantum_time:.1f} au, {len(state.trajectories)} TBFs, "
                 f"{value.history}"
             )
     sizes = outcome.requests_per_call
@@ -110,6 +134,8 @@ def main(argv=None) -> int:
             f"{plan.workers} worker processes x {plan.member_threads} threads + PySEQM "
             f"{plan.server_threads} threads ({plan.compute_threads} of {plan.cpu_budget} CPUs)"
         )
+    if outcome.memory:
+        print(outcome.memory)
     print(f"wall time {outcome.seconds:.1f} s for {len(seeds)} ICs")
     return 1 if outcome.failed else 0
 

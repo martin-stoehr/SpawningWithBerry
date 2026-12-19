@@ -59,7 +59,7 @@ from .geometry import (
     read_xyz,
     sample_wigner,
 )
-from .io.storage import CheckpointManager, HDF5Writer
+from .io.storage import CheckpointManager, HDF5Writer, restorable_checkpoint
 from .spawning import (
     SpawnCandidate,
     SpawnMonitor,
@@ -2640,9 +2640,7 @@ class SimulationRunner:
                 refinable = isinstance(exc, QuantumPropagationError) or (
                     "energy violation" in str(exc)
                 )
-                if refinable and self._retry_nuclear_step(
-                    self.active_step_snapshot, dt, str(exc)
-                ):
+                if refinable and self._retry_nuclear_step(self.active_step_snapshot, dt, str(exc)):
                     continue
                 raise
             self.last_quantum_diagnostics.update(self.last_matrix_diagnostics)
@@ -2744,11 +2742,14 @@ def restart_from_checkpoint(
     CPU (or another GPU) and vice versa; results agree to floating-point roundoff.
     """
     checkpoint_directory = Path(checkpoint_directory).resolve()
-    current = (
-        checkpoint_directory
-        if checkpoint_directory.name == "current"
-        else checkpoint_directory / "current"
+    root = (
+        checkpoint_directory.parent
+        if checkpoint_directory.name in {"current", "previous"}
+        else checkpoint_directory
     )
+    current = restorable_checkpoint(root)
+    if current is None:
+        raise FileNotFoundError(f"no checkpoint at {root / 'current'}")
     metadata = json.loads((current / "checkpoint.json").read_text())
     config = config_from_dict(metadata["config"])
     if simulation_time is not None:

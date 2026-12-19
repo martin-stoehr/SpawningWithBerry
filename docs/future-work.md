@@ -85,6 +85,20 @@ Several decisions below were made under the 1.1 s fixed cost and should be revis
   unbatched providers) is rejected inside a batched ensemble. Combining the two would
   matter only for providers without a batched implementation.
 
+### 1.8 Memory-bounded batches
+`electronic.memory_limit` splits seqm batches to fit the GPU (input reference, `electronic`).
+Open points:
+- **Validation on the GPU.** Tested with a simulated device; the measured per-molecule cost for
+  ethylene, and the overhead of the probe call and the synchronizations around each call, are
+  still to be checked on the A100.
+- **Estimates across restarts.** They are re-learned after each restart (one probe call per
+  molecule kind). Storing them with the provider state would remove the probe.
+- **Request type.** The key distinguishes gradients and couplings, not how many states have
+  gradients; a batch whose gradient states grow is covered by the safety factor and the
+  out-of-memory retry, not by the model.
+- **CPU memory.** Not bounded (torch cannot measure it); large CPU batches rely on the
+  operating system.
+
 ## 2. Electronic structure
 
 ### 2.1 PySEQM interface workarounds

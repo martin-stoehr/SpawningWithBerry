@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -549,10 +550,27 @@ class CheckpointManager:
     def load(
         self, provider: ElectronicStructureProvider
     ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-        if not self.current.exists():
+        source = restorable_checkpoint(self.root)
+        if source is None:
             raise FileNotFoundError(f"no checkpoint at {self.current}")
-        metadata = json.loads((self.current / "checkpoint.json").read_text())
-        archive = np.load(self.current / "state.npz", allow_pickle=False)
+        if source != self.current:
+            # Interrupted between rotating `current` to `previous` and moving the new
+            # checkpoint in: `previous` is the last complete one.
+            warnings.warn(
+                f"{self.current} is missing; resuming from {source}", RuntimeWarning, stacklevel=2
+            )
+        metadata = json.loads((source / "checkpoint.json").read_text())
+        archive = np.load(source / "state.npz", allow_pickle=False)
         arrays = {name: archive[name] for name in archive.files}
-        provider.load_state(self.current / "provider", metadata.get("provider", {}))
+        provider.load_state(source / "provider", metadata.get("provider", {}))
         return metadata, arrays
+
+
+def restorable_checkpoint(root: str | Path) -> Path | None:
+    """The checkpoint a restart resumes from: ``current``, else a complete ``previous``."""
+    root = Path(root)
+    for name in ("current", "previous"):
+        candidate = root / name
+        if (candidate / "checkpoint.json").is_file() and (candidate / "state.npz").is_file():
+            return candidate
+    return None

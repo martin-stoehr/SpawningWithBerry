@@ -28,7 +28,7 @@ import uuid
 import warnings
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 
@@ -44,6 +44,7 @@ from .base import (
     WavefunctionState,
     stored_payload,
 )
+from .memory import OUT_OF_MEMORY, MemoryPlanner
 
 HARTREE_EV = 27.211386245988
 _GRADIENT_TO_AU = 1.0 / (HARTREE_EV * BOHR_PER_ANGSTROM)  # eV/A -> Eh/bohr
@@ -115,12 +116,15 @@ class SeqmProvider(BaseProvider):
         parameters: Mapping[str, Any] | None = None,
         interface: Mapping[str, Any] | None = None,
         charge: int = 0,
+        memory_limit: Any = None,
     ) -> None:
         """``parameters``: PySEQM's ``seqm_parameters``, as for a standalone PySEQM run (``method``,
         ``scf_eps``, ``scf_converger``, ..., and one excited-state block, ``casci`` or
         ``cvx_ci``, which selects the method); the provider adds only what depends on the
         molecule (``elements``) or on this setup (``n_states`` from ``states``, PySEQM's parameter
-        directory).  ``interface``: aims-berry's per-basis-function settings (`INTERFACE_KEYS`)."""
+        directory).  ``interface``: aims-berry's per-basis-function settings (`INTERFACE_KEYS`).
+        ``memory_limit``: GPU memory one PySEQM call may use (``"40 GB"``, a fraction such as
+        ``0.8``, or None for all device memory); larger batches are split (`MemoryPlanner`)."""
         self.num_states = int(states)
         self.charge = int(charge)
         self.options = dict(interface or {})
@@ -274,6 +278,7 @@ class SeqmProvider(BaseProvider):
         self._states: dict[str, dict[str, Any]] = {}
         self._checkpoint_references: frozenset[str] | None = None
         self.engine_calls = 0  # PySEQM compute calls (diagnostics)
+        self.memory = MemoryPlanner(memory_limit)
 
     # ------------------------------------------------------------------ state
 
@@ -564,9 +569,9 @@ class SeqmProvider(BaseProvider):
                 warm,
             )
             groups.setdefault(key, []).append(index)
-        for (numbers, _device, _warm), members in groups.items():
+        for (numbers, _device, warm), members in groups.items():
             group = [requests[index] for index in members]
-            for index, value in zip(members, self._evaluate_molecules(numbers, group)):
+            for index, value in zip(members, self._evaluate_within_memory(numbers, warm, group)):
                 if isinstance(value, ElectronicStructureError) and not return_exceptions:
                     raise value
                 outputs[index] = value
@@ -620,6 +625,47 @@ class SeqmProvider(BaseProvider):
             self._hessians[key] = 0.5 * (hessian + hessian.T)
         result.hessian = self._hessians[key].to(device=request.device, dtype=B.REAL)
         return result.validate(request)
+
+    def _evaluate_within_memory(
+        self, numbers: tuple[int, ...], warm: bool, requests: list[ElectronicStructureRequest]
+    ) -> list[ElectronicStructureResult | ElectronicStructureError]:
+        """`_evaluate_molecules` in consecutive PySEQM calls that fit ``memory_limit``.
+
+        The planner sizes each call from the peak memory of earlier calls of the same kind
+        (molecule, warm start, gradients, couplings); a call that runs out of memory anyway is
+        retried in halves.  On the CPU the group stays one call."""
+        device = requests[0].device
+        key = _MemoryKey(
+            numbers,
+            warm,
+            any(ElectronicProperties.GRADIENTS in request.properties for request in requests),
+            any(ElectronicProperties.NACS in request.properties for request in requests),
+        )
+        outputs: list[ElectronicStructureResult | ElectronicStructureError] = []
+        start = 0
+        while start < len(requests):
+            chunk = requests[
+                start : start + self.memory.next_chunk(key, device, len(requests) - start)
+            ]
+            failed = None
+            try:
+                with self.memory.measure(key, device, len(chunk)):
+                    values = self._evaluate_molecules(numbers, chunk)
+            except OUT_OF_MEMORY:
+                failed = len(chunk)
+            if failed is None:
+                outputs.extend(values)
+                start += len(chunk)
+                continue
+            # Handled outside the except block, so the traceback's tensors are freed first.
+            if failed == 1:
+                raise ElectronicStructureError(
+                    f"seqm: one molecule ({key.label}) does not fit in the GPU memory "
+                    f"({self.memory.limit}, {self.memory.budget(device) / 1e9:.3g} GB free)",
+                    retryable=False,
+                )
+            self.memory.record_out_of_memory(key, device, failed)
+        return outputs
 
     def _evaluate_molecules(
         self, numbers: tuple[int, ...], requests: list[ElectronicStructureRequest]
@@ -1204,6 +1250,31 @@ _CONVERGENCE_KEYS = (
 )
 
 
+class _MemoryKey(NamedTuple):
+    """What the memory of a PySEQM call depends on, besides the number of molecules."""
+
+    numbers: tuple[int, ...]
+    warm: bool
+    gradients: bool
+    nacs: bool
+
+    @property
+    def label(self) -> str:
+        from collections import Counter
+
+        from ..geometry import ATOMIC_NUMBERS
+
+        symbols = {number: symbol for symbol, number in ATOMIC_NUMBERS.items()}
+        counts = Counter(self.numbers)
+        formula = "".join(  # Hill order: C, H, then alphabetical
+            f"{symbols.get(z, f'Z{z}')}{counts[z] if counts[z] > 1 else ''}"
+            for z in sorted(counts, key=lambda z: (z != 6, z != 1, symbols.get(z, "")))
+        )
+        flags = (("gradients", self.gradients), ("NACs", self.nacs), ("warm start", self.warm))
+        parts = [name for name, flag in flags if flag]
+        return f"{formula} ({', '.join(parts) or 'energies'})"
+
+
 def _cvx_diagnostics(exc_data: dict[str, Any], molecule: int, warm_started: bool) -> dict[str, Any]:
     """How the CVX-HF reference of `molecule` was found, for the run's records.
 
@@ -1501,4 +1572,5 @@ def from_config(config) -> SeqmProvider:
         parameters=electronic.settings,
         interface=electronic.interface,
         charge=config.system.charge,
+        memory_limit=electronic.memory_limit,
     )

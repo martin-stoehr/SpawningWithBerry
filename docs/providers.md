@@ -274,3 +274,50 @@ electronic:
     scf_converger: [4, {fallback: true}]   # DIIS, linear mixing where it stalls
     casci: {enable: true, active_mo_indices: homo-2:lumo+2}   # size of the space: [6,6]
 ```
+
+### Memory-bounded batches (`electronic.memory_limit`)
+
+A batch of many TBFs and centroids, or of many ensemble members, can exceed the GPU's memory
+in one PySEQM call. With `electronic.memory_limit` (`40 GB`, `37.5 GiB`, a fraction such as
+`0.8`; default all device memory) the provider evaluates such a batch in several consecutive
+calls that each fit. The split changes only the wall time; results agree to roundoff.
+- **Learning the cost.** The provider records the peak memory of each call, per molecule kind,
+  warm start, and whether gradients or couplings were requested. The first call of a kind is a
+  probe of one molecule.
+- **Predicting a call.** A measured call of `n_i` molecules with peak `peak_i` bounds a call of
+  `n` molecules by `peak_i * n / n_i` if `n >= n_i`, and by `peak_i` otherwise. This holds as long
+  as the peak grows with `n` and the peak per molecule does not, which covers a fixed plus a
+  per-molecule cost and the allocator's block rounding. The planner takes the tightest bound and
+  never extrapolates a fitted slope; on an A100, a fit through 1 and 3 ethylene molecules had
+  predicted a 28-molecule call 30% too low. With room to spare, the probe is followed by one call
+  for the rest. Under a tight limit, the calls grow as larger measurements tighten the bound.
+- **Budget per call.** The smaller of the limit and the device memory free at that moment, with
+  a safety factor of 1.25. On a shared GPU, other processes' memory counts against the default.
+  The calls of a batch are balanced in size.
+- **Recovery.** A call that runs out of memory anyway is retried in halves, and that kind is
+  capped at half the failed size. A single molecule that does not fit raises an error.
+- **CPU.** No bound: torch cannot measure peak memory on the CPU.
+
+The measurements, with a least-squares `fixed + per_molecule * n` for reference, are in
+`provider.memory.estimates()` and `provider.memory.describe()`; an ensemble prints them in its
+summary. The planner (`aims_berry.electronic.memory.MemoryPlanner`) is not
+specific to PySEQM. Another batched provider uses it as
+
+```python
+from aims_berry.electronic.memory import OUT_OF_MEMORY, MemoryPlanner
+
+planner = MemoryPlanner(config.electronic.memory_limit)
+start = 0
+while start < len(requests):
+    chunk = requests[start : start + planner.next_chunk(key, device, len(requests) - start)]
+    try:
+        with planner.measure(key, device, len(chunk)):
+            outputs += engine(chunk)
+        start += len(chunk)
+    except OUT_OF_MEMORY:
+        if len(chunk) == 1:
+            raise
+        planner.record_out_of_memory(key, device, len(chunk))  # caps the key; retry smaller
+```
+
+where `key` names what the memory per molecule depends on (molecule, requested derivatives).

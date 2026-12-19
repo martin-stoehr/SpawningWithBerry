@@ -53,6 +53,9 @@ def make_provider(config) -> SeqmProvider:
         parameters=SEQM_PARAMETERS,
         interface=INTERFACE,
         charge=config.system.charge,
+        # GPU memory one PySEQM call may use (the input's electronic.memory_limit, e.g. "40 GB"
+        # or 0.8; none: all device memory); larger batches are split into several calls.
+        memory_limit=config.electronic.memory_limit,
     )
 
 

@@ -41,8 +41,9 @@ def _parser() -> argparse.ArgumentParser:
         "--defaults", action="store_true", help="write every field, also those at their default"
     )
     convert.add_argument("--force", action="store_true", help="overwrite an existing output")
-    execute = commands.add_parser("run", help="start a simulation")
+    execute = commands.add_parser("run", help="start a simulation (or an ensemble input)")
     execute.add_argument("input", type=Path)
+    _restart_arguments(execute, "continue from the checkpoint(s) in the input's run_directory")
     restart = commands.add_parser("restart", help="resume an exact checkpoint")
     restart.add_argument("checkpoint", type=Path)
     restart.add_argument(
@@ -83,7 +84,7 @@ def _parser() -> argparse.ArgumentParser:
         help="seconds a pending batch waits for members still busy with other work; "
         "default: the input's ensemble.max_wait",
     )
-    ensemble.add_argument("--restart", action="store_true", help="resume every member's checkpoint")
+    _restart_arguments(ensemble, "continue every member from its checkpoint")
     analyze = commands.add_parser("analyze", help="export observables and plots")
     analyze.add_argument("history", type=Path, help="simulation.h5 or its run directory")
     analyze.add_argument("--input", type=Path, help="input file defining observable records")
@@ -101,12 +102,47 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_ensemble_cli(config, transport, max_wait, restart) -> int:
+def _restart_arguments(parser, help_text: str) -> None:
+    parser.add_argument("--restart", action="store_true", help=help_text)
+    parser.add_argument(
+        "--failed",
+        choices=("keep", "resume", "fresh"),
+        default="keep",
+        help="with --restart, ensemble members that failed or have no checkpoint: keep them "
+        "failed (default), resume them from their last checkpoint, or start them fresh "
+        "(old run directory kept as <name>.failed-N)",
+    )
+
+
+def _run_ensemble_cli(config, transport, max_wait, restart, failed="keep") -> int:
+    from collections import Counter
+
     from .ensemble import run_ensemble
 
-    outcome = run_ensemble(config, transport=transport, max_wait=max_wait, restart=restart)
-    for seed, value in zip(config.ensemble.seeds, outcome.results):
-        print(seed, f"FAILED: {value}" if isinstance(value, BaseException) else value.history)
+    outcome = run_ensemble(
+        config, transport=transport, max_wait=max_wait, restart=restart, failed=failed
+    )
+    plan = outcome.restart_plan or ("new",) * len(outcome.results)
+    for seed, action, value in zip(config.ensemble.seeds, plan, outcome.results):
+        label = "" if action == "new" else f" [{action}]"
+        print(
+            f"{seed}{label}",
+            f"FAILED: {value}" if isinstance(value, BaseException) else value.history,
+        )
+    if outcome.restart_plan:
+        counts = Counter(outcome.restart_plan)
+        print(
+            "restart: "
+            + ", ".join(
+                f"{counts[key]} {name}"
+                for key, name in (
+                    ("resume", "resumed"),
+                    ("fresh", "started fresh"),
+                    ("failed", "kept failed"),
+                )
+                if counts[key]
+            )
+        )
     if outcome.requests_per_call:
         sizes = outcome.requests_per_call
         engine = "" if outcome.engine_calls is None else f", {outcome.engine_calls} engine calls"
@@ -121,6 +157,8 @@ def _run_ensemble_cli(config, transport, max_wait, restart) -> int:
             f"{plan.server_threads} threads ({plan.compute_threads} of {plan.cpu_budget} CPUs); "
             f"members per worker {plan.members_per_worker}"
         )
+    if outcome.memory:
+        print(outcome.memory)
     print(f"wall time {outcome.seconds:.1f} s")
     return 1 if outcome.failed else 0
 
@@ -204,8 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         config, _, _ = _validated_config(args.input)
         if config.ensemble.seeds:
-            return _run_ensemble_cli(config, None, None, False)
-        result = run(config)
+            return _run_ensemble_cli(config, None, None, args.restart, args.failed)
+        result = run(config, restart=args.restart)
         print(result.history)
         return 0
     if args.command == "ensemble":
@@ -220,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
             "server_threads": args.server_threads,
         }
         config = config.with_changes(ensemble={k: v for k, v in overrides.items() if v is not None})
-        return _run_ensemble_cli(config, args.transport, args.max_wait, args.restart)
+        return _run_ensemble_cli(config, args.transport, args.max_wait, args.restart, args.failed)
     if args.command == "restart":
         result = restart_from_checkpoint(
             args.checkpoint,

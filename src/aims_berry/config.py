@@ -123,7 +123,9 @@ class ElectronicConfig:
     ``settings`` are the provider's own (in the input under the provider's name, e.g. ``seqm:``),
     and they select its method (seqm: the ``casci`` or ``cvx_ci`` block);
     ``interface`` are aims-berry's per-basis-function settings around it; ``workers`` evaluates
-    independent requests in parallel processes (for providers without batched evaluation)."""
+    independent requests in parallel processes (for providers without batched evaluation);
+    ``memory_limit`` bounds the GPU memory of one batched engine call (seqm), as a size with units
+    (``"40 GB"``) or a fraction of the device memory (``0.8``); none: all device memory."""
 
     provider: str = ""
     states: int = 1
@@ -131,10 +133,18 @@ class ElectronicConfig:
     settings: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     interface: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     workers: int = 1
+    memory_limit: float | str | None = None
 
     def __post_init__(self) -> None:
         if not self.provider:
             raise ConfigError("electronic.provider is required")
+        if self.memory_limit is not None:
+            from .electronic.memory import parse_memory_limit
+
+            try:
+                parse_memory_limit(self.memory_limit)
+            except ValueError as exc:
+                raise ConfigError(f"electronic.{exc}") from None
         if self.states < 1:
             raise ConfigError("electronic.states must be positive")
         if self.workers < 1:

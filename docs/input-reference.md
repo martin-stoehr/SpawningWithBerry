@@ -125,6 +125,7 @@ depend on the LAPACK build.
 | `interface` | `{}` | aims-berry's per-basis-function settings of the provider (seqm: tracking, warm starts) |
 | `device` | `dynamics.device` | where the provider runs (`cpu`, `cuda`, `cuda:N`) |
 | `workers` | `1` | processes evaluating a step's requests in parallel (providers without batching) |
+| `memory_limit` | all device memory | GPU memory one batched engine call may use (seqm): `40 GB`, `37.5 GiB`, or a fraction such as `0.8` |
 
 The section is what running the provider standalone would take: `aims-berry single-point` builds
 the provider from it alone, and the provider's settings select its method as they would standalone
@@ -136,6 +137,24 @@ PySEQM's `seqm_parameters`; for `pyscf`, `method`, `basis`, `scf_method`, `activ
 module:function`, a function of the configuration that returns the provider). With
 `device: cuda` and `dynamics.device: cpu` the dynamics' small tensors stay on the CPU and only
 requests and results cross to the GPU.
+
+**Memory-bounded batches.** With `memory_limit`, the seqm provider splits a batch into
+consecutive PySEQM calls that fit the limit. Results do not depend on the split, apart from
+roundoff.
+- **Estimate.** The provider records the peak GPU memory of every call, per molecule kind and
+  request type (with or without gradients, couplings, warm starts). A call of `n_i` molecules
+  that peaked at `peak_i` bounds a larger call by `peak_i * n / n_i`, and a smaller one by
+  `peak_i`. The planner uses the tightest such bound, never an extrapolated fit. The first call
+  of a kind is a probe of one molecule.
+- **Budget.** Each call may use the smaller of `memory_limit` and the device memory free at that
+  moment (other processes on the GPU count), with a safety factor of 1.25. Calls of a batch are
+  balanced: 32 molecules at most 20 per call become 16 + 16.
+- **Out of memory anyway.** The call is retried in halves, and that kind is capped at half the
+  failed size. A single molecule that does not fit is an error.
+- **Units.** Sizes take `B`, `kB`, `MB`, `GB`, `TB` (powers of 1000) or `KiB`, `MiB`, `GiB`, `TiB`
+  (powers of 1024). A plain number is a fraction of the device memory and must lie in (0, 1].
+- **Scope.** Only CUDA devices are bounded: torch cannot measure peak memory on the CPU, so there
+  a batch stays one call. The ensemble summary prints the estimates.
 
 Providers may honor selective derivative requests. `gradient_states` and `nac_pairs` are carried
 by the Python `ElectronicStructureRequest`, not by the input: the driver asks for one
@@ -361,7 +380,7 @@ Wigner sample, `initial_conditions.seed`), written to `run_directory/seed-<seed>
 ```bash
 aims-berry run aims.yaml                                  # runs the ensemble of the input
 aims-berry ensemble aims.yaml --seeds 87062:87070 --transport serial --max-wait 2
-aims-berry ensemble aims.yaml --restart                   # resume every member's checkpoint
+aims-berry ensemble aims.yaml --restart                   # continue every member (see Restarts)
 aims-berry ensemble aims.yaml --transport processes --cpu-workers 8 --member-threads 1 --server-threads 4
 ```
 
@@ -374,6 +393,105 @@ print(result.failed, result.requests_per_call)
 
 `run_ensemble` also takes a list of plain configs (`aims_berry.ensemble.member_configs`) and an
 explicit `provider` shared by all members.
+
+## Restarts
+
+Every run writes a checkpoint after each completed step (`run_directory/checkpoint`, the last
+`output.checkpoint_keep` of them), so an interrupted run loses at most the step in progress. A
+restart continues from the checkpoint exactly: the same trajectory as an uninterrupted run, on
+any device (checkpoints hold host arrays only).
+
+**What a restart reads.**
+- **From the input** (`run --restart`, `ensemble --restart`, `run_ensemble(..., restart=True)`):
+  the current input file. Raise `dynamics.simulation_time` to extend a run, or change how it runs
+  (devices, `memory_limit`, the `ensemble` transport and resources).
+- **From the checkpoint** (`aims-berry restart CHECKPOINT`, single runs): the configuration
+  stored in the checkpoint, with optional `--simulation-time` and `--device`.
+- **Physics settings** (time steps, thresholds, electronic structure) should stay as they were:
+  changed, the continuation is valid but no longer the run an uninterrupted job would have made.
+- **Without `--restart`** a run starts from its initial condition and overwrites its run
+  directory.
+
+### Single runs
+
+```bash
+aims-berry run aims.yaml --restart                 # continue from run_directory/checkpoint
+aims-berry restart run/checkpoint --simulation-time 20000 --device cuda
+```
+
+```python
+from aims_berry import load_config, run
+from aims_berry.simulation import restart_from_checkpoint
+
+result = run(load_config("aims.yaml"), restart=True)            # the input's settings
+result = restart_from_checkpoint("run/checkpoint", device="cpu")  # the stored settings
+```
+
+### Ensembles
+
+Each member records how its last run ended in `run_directory/seed-<seed>/status.json`:
+`complete`, or `failed` with the error. A run that was interrupted (a killed job, a time limit,
+Ctrl-C, a crashed worker process) records nothing new, so it counts as interrupted, not failed.
+
+A restart continues every interrupted or finished member from its checkpoint (finished members
+return at once unless `simulation_time` was raised). Members that failed, or have nothing to
+continue, follow `--failed` (`failed=` in Python):
+
+| Member | `keep` (default) | `resume` | `fresh` |
+| --- | --- | --- | --- |
+| interrupted or finished, with a checkpoint | continues | continues | continues |
+| failed (`status.json`) | stays failed, not run | continues from its last checkpoint | starts over |
+| no checkpoint (killed before its first one, or a seed new to the ensemble) | stays failed, not run | starts over | starts over |
+
+- **`keep`** is a true continuation: a failed member is reported again with its stored error
+  (`FailedMember`) and costs nothing. The exit status is 1 while any member is failed.
+- **`resume`** is for failures that were not the member's own, such as a GPU or provider failure
+  that reached every member, or after changing a setting that caused them (for example a
+  tolerance).
+- **`fresh`** starts the member from its initial condition (same seed, same Wigner sample). Its
+  old run directory is kept as `seed-<seed>.failed-N`, not deleted. Use it also to add seeds to an
+  existing ensemble.
+- **Interrupted while checkpointing.** If a job is killed between moving the old checkpoint
+  aside and moving the new one in, the restart continues from `checkpoint/previous` (with a
+  warning).
+- **The summary** marks each member `[resume]`, `[fresh]`, or `[failed]` and counts them.
+
+From a YAML input:
+
+```bash
+aims-berry run aims.yaml --restart                        # same as: aims-berry ensemble aims.yaml --restart
+aims-berry ensemble aims.yaml --restart --failed resume   # also continue the failed members
+aims-berry ensemble aims.yaml --restart --failed fresh    # start failed members over
+aims-berry ensemble aims.yaml --seeds 87062:87110 --restart --failed fresh   # add seeds
+```
+
+On a batch system with a time limit, the first job starts the ensemble and every resubmission
+continues it; members that failed stay failed until you decide otherwise:
+
+```bash
+aims-berry ensemble aims.yaml             # first job
+aims-berry ensemble aims.yaml --restart   # each resubmission after the time limit
+```
+
+From a script (the ensemble runner):
+
+```python
+from aims_berry import load_config, run_ensemble
+from aims_berry.ensemble import member_configs, plan_restart
+
+result = run_ensemble("aims.yaml", restart=True)                  # failed members stay failed
+result = run_ensemble("aims.yaml", restart=True, failed="resume")
+print(result.restart_plan, result.failed)                         # ('resume', 'failed', ...), [1]
+
+# explicit member configs and provider (as in examples/ethylene_seqm/pyseqm_run_ensemble.py)
+base = load_config("aims.yaml").with_changes(dynamics={"simulation_time": 20000.0})
+configs = member_configs(base, seeds=range(87062, 87094))
+print(plan_restart(configs, failed="keep"))                       # what a restart would do
+result = run_ensemble(configs, provider, restart=True, failed="fresh")
+```
+
+`run_ensemble` builds the provider from the input unless one is given; a restart may switch the
+transport, the number of workers, or the devices.
 
 ## The keyword format
 

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
+import os
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -291,12 +293,117 @@ class EnsembleResult:
     engine_calls: int | None = None  # underlying engine calls (seqm), if reported
     resources: Any = None  # ResourcePlan of the process transport
     member_threads_observed: tuple[int, ...] = ()
+    restart_plan: tuple[str, ...] = ()  # per member, see `plan_restart` (empty: no restart)
+    memory: str | None = None  # the provider's memory planner, if it has one
 
     @property
     def failed(self) -> list[int]:
         return [
             index for index, value in enumerate(self.results) if isinstance(value, BaseException)
         ]
+
+
+# --------------------------------------------------------------------- restarts
+
+STATUS_FILE = "status.json"
+FAILED_POLICIES = ("keep", "resume", "fresh")
+
+
+class FailedMember(RuntimeError):
+    """A member that failed (or has nothing to continue), kept failed by a restart."""
+
+    def __init__(self, run_directory: Path, status: dict[str, Any] | None) -> None:
+        self.run_directory = Path(run_directory)
+        self.status = status
+        if status is not None and status.get("status") == "failed":
+            reason = f"failed in an earlier run: {status.get('error_type')}: {status.get('error')}"
+        else:
+            reason = "has no checkpoint to continue"
+        super().__init__(
+            f"{self.run_directory.name} {reason} (restart with failed='resume' or 'fresh' "
+            "to run it again)"
+        )
+
+    def __reduce__(self):
+        return (FailedMember, (self.run_directory, self.status))
+
+
+def member_status(config: SimulationConfig) -> dict[str, Any] | None:
+    """The outcome a member recorded at the end of its last run (``status.json``), if any."""
+    path = config.output.run_directory / STATUS_FILE
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def record_outcome(config: SimulationConfig, value: Any) -> None:
+    """Write ``status.json``: ``complete`` after a normal end, ``failed`` after an error.
+
+    Interruptions (KeyboardInterrupt, a killed process or job) leave the previous record, so a
+    restart resumes them from their checkpoints.
+    """
+    if isinstance(value, Exception):
+        record = {"status": "failed", "error_type": type(value).__name__, "error": str(value)}
+    elif hasattr(value, "state"):
+        record = {"status": "complete", "quantum_time": float(value.state.quantum_time)}
+    else:
+        return
+    directory = config.output.run_directory
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        temporary = directory / f".{STATUS_FILE}.tmp"
+        temporary.write_text(json.dumps(record, indent=2) + "\n")
+        os.replace(temporary, directory / STATUS_FILE)
+    except OSError:  # the record is advisory; never fail a member over it
+        pass
+
+
+def plan_restart(configs: Sequence[SimulationConfig], failed: str = "keep") -> list[str]:
+    """What a restart does with each member: ``resume``, ``fresh`` (start over), or ``failed``.
+
+    - A member with a checkpoint that did not fail (interrupted, or complete and now extended)
+      resumes from its checkpoint.
+    - A member that failed, or has no checkpoint (killed before its first one, or a seed new to
+      the ensemble), follows ``failed``:
+      ``keep`` (default) reports it as failed again without running it (true continuation);
+      ``resume`` continues a failed member from its last checkpoint (after a shared provider
+      failure, or after changing a setting) and starts one without a checkpoint over;
+      ``fresh`` starts it over from its initial condition (its old run directory is kept as
+      ``<name>.failed-N``).
+    """
+    from .io.storage import restorable_checkpoint
+
+    if failed not in FAILED_POLICIES:
+        raise ValueError(f"failed must be one of {list(FAILED_POLICIES)}, got {failed!r}")
+    plan = []
+    for config in configs:
+        has_checkpoint = (
+            restorable_checkpoint(config.output.run_directory / "checkpoint") is not None
+        )
+        status = member_status(config)
+        did_fail = status is not None and status.get("status") == "failed"
+        if has_checkpoint and not did_fail:
+            plan.append("resume")
+        elif failed == "keep":
+            plan.append("failed")
+        elif failed == "resume" and has_checkpoint:
+            plan.append("resume")
+        else:
+            plan.append("fresh")
+    return plan
+
+
+def _set_aside(run_directory: Path) -> Path | None:
+    """Move a member's old run directory to ``<name>.failed-N`` before it starts over."""
+    run_directory = Path(run_directory)
+    if not run_directory.exists():
+        return None
+    index = 1
+    while (target := run_directory.with_name(f"{run_directory.name}.failed-{index}")).exists():
+        index += 1
+    os.replace(run_directory, target)
+    return target
 
 
 def member_configs(
@@ -337,6 +444,7 @@ def run_ensemble(
     transport: str | None = None,
     max_wait: float | None = None,
     restart: bool = False,
+    failed: str = "keep",
     provider_factory: Callable[[SimulationConfig], ElectronicStructureProvider] | None = None,
     cpu_workers: int | None = None,
     member_threads: int | None = None,
@@ -362,9 +470,14 @@ def run_ensemble(
     ``configs`` may also be one config (or the path of an input file) with
     ``ensemble.seeds``; ``transport`` and ``max_wait`` then default to its
     ``ensemble_transport`` and ``ensemble_max_wait``.
+
+    ``restart`` continues the members from their checkpoints, as `plan_restart` decides with
+    ``failed`` (``keep``: failed members stay failed; ``resume``; ``fresh``).  Without
+    ``restart`` every member starts from its initial condition and overwrites its run
+    directory.  Each member records its outcome in ``<run_directory>/status.json``.
     """
     from .config import load_config
-    from .simulation import SimulationRunner, _provider_from_config
+    from .simulation import _provider_from_config
 
     if isinstance(configs, (str, Path)):
         configs = load_config(configs)
@@ -394,22 +507,62 @@ def run_ensemble(
     for config in configs:
         if config.electronic.workers > 1:
             raise ValueError("electronic_workers > 1 is not supported inside a batched ensemble")
-    if provider is None:
+    if failed not in FAILED_POLICIES:
+        raise ValueError(f"failed must be one of {list(FAILED_POLICIES)}, got {failed!r}")
+    plan = plan_restart(configs, failed) if restart else ["new"] * len(configs)
+    for config, action in zip(configs, plan):
+        if action == "fresh":
+            _set_aside(config.output.run_directory)
+    active = [member for member, action in enumerate(plan) if action != "failed"]
+    if provider is None and active:
         provider = (provider_factory or _provider_from_config)(configs[0])
+
+    if active:
+        outcome = _run_transport(
+            transport,
+            [configs[member] for member in active],
+            provider,
+            [plan[member] == "resume" for member in active],
+            max_wait=max_wait,
+            resources=(
+                plan_resources(len(active), cpu_workers, member_threads, server_threads)
+                if transport == "processes"
+                else None
+            ),
+        )
+    else:
+        outcome = EnsembleResult((), (), (), 0.0)
+    results: list[Any] = [
+        FailedMember(config.output.run_directory, member_status(config)) for config in configs
+    ]
+    threads_observed = [0] * len(configs)
+    for slot, member in enumerate(active):
+        results[member] = outcome.results[slot]
+        if outcome.member_threads_observed:
+            threads_observed[member] = outcome.member_threads_observed[slot]
+    planner = getattr(provider, "memory", None)
+    return dataclasses.replace(
+        outcome,
+        results=tuple(results),
+        member_threads_observed=tuple(threads_observed) if outcome.member_threads_observed else (),
+        restart_plan=tuple(plan) if restart else (),
+        memory=planner.describe() if getattr(planner, "estimates", dict)() else None,
+    )
+
+
+def _run_transport(transport, configs, provider, resume, *, max_wait, resources) -> EnsembleResult:
+    """Run ``configs`` (``resume[i]``: from its checkpoint) on one transport."""
+    from .simulation import SimulationRunner
 
     if transport == "processes":
         return _run_processes(
-            configs,
-            provider,
-            max_wait=max_wait,
-            restart=restart,
-            resources=plan_resources(len(configs), cpu_workers, member_threads, server_threads),
+            configs, provider, max_wait=max_wait, resume=resume, resources=resources
         )
 
     if transport == "serial":
         started = time.perf_counter()
         results: list[Any] = []
-        for config in configs:
+        for config, restart in zip(configs, resume):
             runner = None
             try:
                 runner = SimulationRunner(config, provider, restart=restart)
@@ -419,6 +572,7 @@ def run_ensemble(
             finally:
                 if runner is not None:
                     runner.close()
+            record_outcome(config, results[-1])
         return EnsembleResult(tuple(results), (), (), time.perf_counter() - started)
 
     dispatcher = BatchingDispatcher(provider, max_wait=max_wait)
@@ -428,13 +582,14 @@ def run_ensemble(
     def work(member: int) -> None:
         runner = None
         try:
-            runner = SimulationRunner(configs[member], proxies[member], restart=restart)
+            runner = SimulationRunner(configs[member], proxies[member], restart=resume[member])
             results[member] = runner.propagate()
         except BaseException as exc:
             results[member] = exc
         finally:
             if runner is not None:
                 runner.close()
+            record_outcome(configs[member], results[member])
             dispatcher.retire(member)
 
     started = time.perf_counter()
@@ -647,7 +802,7 @@ def _worker_main(
     capabilities,
     max_wait,
     member_threads,
-    restart,
+    resume,
 ) -> None:
     """Entry point of a CPU worker process (spawned; never initializes CUDA)."""
     import os
@@ -667,7 +822,7 @@ def _worker_main(
     proxies = {member: _WorkerMemberProvider(dispatcher, member, state) for member in members}
     outcome: dict[int, Any] = {}
 
-    def work(member: int, config: SimulationConfig) -> None:
+    def work(member: int, config: SimulationConfig, restart: bool) -> None:
         runner = None
         try:
             runner = SimulationRunner(config, proxies[member], restart=restart)
@@ -678,11 +833,12 @@ def _worker_main(
         finally:
             if runner is not None:
                 runner.close()
+            record_outcome(config, outcome.get(member))
             dispatcher.retire(member)
 
     threads = [
-        threading.Thread(target=work, args=(member, config), name=f"aims-member-{member}")
-        for member, config in zip(members, configs)
+        threading.Thread(target=work, args=(member, config, restart), name=f"aims-member-{member}")
+        for member, config, restart in zip(members, configs, resume)
     ]
     for thread in threads:
         thread.start()
@@ -747,7 +903,7 @@ def _serve_wavefunction_store(connection, proxies: dict[int, MemberProvider]) ->
 
 
 def _run_processes(
-    configs, provider, *, max_wait, restart, resources: ResourcePlan
+    configs, provider, *, max_wait, resume, resources: ResourcePlan
 ) -> EnsembleResult:
     import multiprocessing as mp
     import queue
@@ -803,7 +959,7 @@ def _run_processes(
                 provider.capabilities,
                 max_wait,
                 resources.member_threads,
-                restart,
+                [resume[m] for m in members],
             ),
         )
         dispatcher.register(worker)

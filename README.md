@@ -63,7 +63,13 @@ Restart exactly from the most recent completed task:
 
 ```bash
 aims-berry restart examples/h3_pyscf/run/checkpoint
+aims-berry run examples/h3_pyscf/aims.yaml --restart   # the same, with the input's settings
 ```
+
+Ensembles continue every member from its own checkpoint (`aims-berry ensemble aims.yaml
+--restart`); members that failed stay failed unless `--failed resume` or `--failed fresh`. See
+[Restarts](docs/input-reference.md#restarts) for single runs, ensembles from YAML inputs, and the
+ensemble runner in scripts.
 
 Python callers use the same entry point:
 

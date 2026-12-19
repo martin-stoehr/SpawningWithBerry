@@ -17,7 +17,13 @@ from aims_berry.config import (
     SystemConfig,
 )
 from aims_berry.electronic.base import BaseProvider, ElectronicStructureError
-from aims_berry.ensemble import member_configs, run_ensemble
+from aims_berry.ensemble import (
+    FailedMember,
+    member_configs,
+    member_status,
+    record_outcome,
+    run_ensemble,
+)
 
 
 def localized_coupling(request):
@@ -150,6 +156,88 @@ def test_ensemble_restart_continues_every_member(tmp_path):
     assert all(r.state.quantum_time == pytest.approx(12.0) for r in resumed.results)
 
 
+def _short_ensemble(tmp_path, seeds=(3, 4)):
+    configs = member_configs(
+        _base(tmp_path).with_changes(dynamics={"simulation_time": 6.0}), seeds=list(seeds)
+    )
+    first = run_ensemble(configs, CountingProvider(), max_wait=5.0)
+    assert not first.failed
+    return [c.with_changes(dynamics={"simulation_time": 12.0}) for c in configs]
+
+
+def test_members_record_their_outcome(tmp_path):
+    configs = member_configs(_base(tmp_path), seeds=[3, 4])
+    ensemble = run_ensemble(configs, CountingProvider(fail_at=-0.45), max_wait=5.0)
+    for config, value in zip(configs, ensemble.results):
+        status = member_status(config)
+        if isinstance(value, BaseException):
+            assert status["status"] == "failed"
+            assert status["error_type"] == "ElectronicStructureError"
+        else:
+            assert status == {"status": "complete", "quantum_time": pytest.approx(12.0)}
+
+
+def test_restart_keeps_failed_members_failed_by_default(tmp_path):
+    extended = _short_ensemble(tmp_path)
+    record_outcome(extended[1], RuntimeError("toy failure"))
+    provider = CountingProvider()
+    resumed = run_ensemble(extended, provider, max_wait=5.0, restart=True)
+    assert resumed.restart_plan == ("resume", "failed")
+    assert resumed.results[0].state.quantum_time == pytest.approx(12.0)
+    kept = resumed.results[1]
+    assert isinstance(kept, FailedMember) and "toy failure" in str(kept)
+    assert resumed.failed == [1]
+    assert max(resumed.members_per_call) == 1  # the failed member did not run
+    assert member_status(extended[1])["status"] == "failed"
+
+
+def test_restart_resumes_or_restarts_failed_members_on_request(tmp_path):
+    extended = _short_ensemble(tmp_path)
+    record_outcome(extended[1], RuntimeError("toy failure"))
+    resumed = run_ensemble(
+        extended, CountingProvider(), max_wait=5.0, restart=True, failed="resume"
+    )
+    assert resumed.restart_plan == ("resume", "resume") and not resumed.failed
+    assert member_status(extended[1])["status"] == "complete"
+
+    record_outcome(extended[0], RuntimeError("toy failure"))
+    fresh = run_ensemble(extended, CountingProvider(), max_wait=5.0, restart=True, failed="fresh")
+    assert fresh.restart_plan == ("fresh", "resume") and not fresh.failed
+    old = extended[0].output.run_directory.with_name("seed-3.failed-1")
+    assert (old / "status.json").is_file()  # the failed run is set aside, not deleted
+    solo = run(
+        extended[0].with_changes(output={"run_directory": tmp_path / "solo"}), CountingProvider()
+    )
+    assert np.array_equal(
+        B.to_numpy(fresh.results[0].state.amplitudes), B.to_numpy(solo.state.amplitudes)
+    )
+
+
+def test_a_member_without_checkpoint_is_not_started_silently(tmp_path):
+    extended = _short_ensemble(tmp_path)
+    added = member_configs(_base(tmp_path).with_changes(dynamics={"simulation_time": 12.0}), [5])
+    members = [*extended, *added]
+    kept = run_ensemble(members, CountingProvider(), max_wait=5.0, restart=True)
+    assert kept.restart_plan == ("resume", "resume", "failed")
+    assert "no checkpoint" in str(kept.results[2])
+    started = run_ensemble(members, CountingProvider(), max_wait=5.0, restart=True, failed="fresh")
+    assert started.restart_plan == ("resume", "resume", "fresh") and not started.failed
+    assert started.results[2].state.quantum_time == pytest.approx(12.0)
+
+
+def test_restart_uses_the_previous_checkpoint_if_current_is_missing(tmp_path):
+    import shutil
+
+    extended = _short_ensemble(tmp_path, seeds=[3])
+    checkpoint = extended[0].output.run_directory / "checkpoint"
+    assert (checkpoint / "previous").is_dir()
+    shutil.rmtree(checkpoint / "current")  # killed between the two renames of a save
+    with pytest.warns(RuntimeWarning, match="resuming from"):
+        resumed = run_ensemble(extended, CountingProvider(), max_wait=5.0, restart=True)
+    assert resumed.restart_plan == ("resume",)
+    assert resumed.results[0].state.quantum_time == pytest.approx(12.0)
+
+
 def test_serial_transport_matches_threads(tmp_path):
     configs = member_configs(_base(tmp_path), seeds=[3, 4])
     threaded = run_ensemble(configs, CountingProvider(), max_wait=5.0)
@@ -206,6 +294,16 @@ def test_input_file_and_script_interfaces(tmp_path):
         main(["ensemble", str(tmp_path / "aims.in"), "--seeds", "9", "--transport", "serial"]) == 0
     )
     assert (tmp_path / "runs" / "seed-9" / "simulation.h5").is_file()
+    # continuation from the input: members resume, a recorded failure stays failed
+    record_outcome(
+        load_config(tmp_path / "aims.in").with_changes(
+            output={"run_directory": tmp_path / "runs" / "seed-6"}
+        ),
+        RuntimeError("toy failure"),
+    )
+    assert main(["run", str(tmp_path / "aims.in"), "--restart"]) == 1
+    assert main(["run", str(tmp_path / "aims.in"), "--restart", "--failed", "fresh"]) == 0
+    assert (tmp_path / "runs" / "seed-6.failed-1").is_dir()
     with pytest.raises(ConfigError):
         (tmp_path / "bad.in").write_text(
             (tmp_path / "aims.in").read_text() + "ensemble_seeds 1,1\n"
@@ -263,6 +361,24 @@ def test_process_transport_restart(tmp_path):
     )
     assert not resumed.failed, resumed.results
     assert all(r.state.quantum_time == pytest.approx(12.0) for r in resumed.results)
+
+
+def test_process_transport_restart_keeps_a_failed_member(tmp_path):
+    extended = _short_ensemble(tmp_path, seeds=[3, 4, 5])
+    record_outcome(extended[1], RuntimeError("toy failure"))
+    resumed = run_ensemble(
+        extended,
+        CountingProvider(),
+        transport="processes",
+        cpu_workers=2,
+        max_wait=5.0,
+        restart=True,
+    )
+    assert resumed.restart_plan == ("resume", "failed", "resume")
+    assert resumed.failed == [1]
+    assert resumed.resources.workers == 2
+    for member in (0, 2):
+        assert resumed.results[member].state.quantum_time == pytest.approx(12.0)
 
 
 def test_resource_plan_stays_within_the_cpu_budget(monkeypatch):
